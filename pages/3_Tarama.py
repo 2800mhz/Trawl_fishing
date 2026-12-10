@@ -1,0 +1,205 @@
+"""Tarama: hedef yönetimi, tek discovery ve otomatik pipeline."""
+
+from __future__ import annotations
+
+import pandas as pd
+import streamlit as st
+
+import db
+import ig_client
+from config import DISCOVERY_POST_SAYISI, KVKK_UYARISI
+from modules import discovery, pipeline, ui, vlm_analyzer
+
+ui.tema_uygula()
+st.title("Tarama")
+st.warning(KVKK_UYARISI)
+db.kur()
+
+hedefler = db.hedef_listele(aktif=True)
+otomatik = pipeline.OTOMATIK_PIPELINE
+durum = otomatik.durum_al()
+
+# KPI
+c1, c2, c3, c4 = st.columns(4)
+c1.metric("Toplam liker", db.liker_sayisi())
+c2.metric("Aktif hedef", len(hedefler))
+c3.metric("Bugün toplanan", db.liker_gunluk_sayisi())
+c4.metric("Kuyruk", durum["kuyruk"])
+
+hedef_tab, tek_tab, oto_tab = st.tabs(["Hedef sayfalar", "Tek tarama", "Otomatik pipeline"])
+
+# ------------------------------ Hedefler ------------------------------
+with hedef_tab:
+    st.subheader("Hedef sayfa ekle")
+    with st.form("hedef_ekle_formu"):
+        username = st.text_input("Hedef meme sayfası username", placeholder="meme_sayfasi")
+        post_sayisi = st.number_input("Post sayısı", min_value=1, max_value=50, value=DISCOVERY_POST_SAYISI, step=1)
+        ekle = st.form_submit_button("Hedef sayfa ekle")
+
+    if ekle:
+        if not username.strip():
+            st.error("Kullanıcı adı zorunludur.")
+        else:
+            db.hedef_ekle(username.strip().lstrip("@").lower(), int(post_sayisi))
+            st.success("Hedef sayfa eklendi.")
+            st.rerun()
+
+    st.divider()
+    st.subheader("Aktif hedef sayfalar")
+    if hedefler:
+        hedef_df = pd.DataFrame(hedefler)[["username", "post_sayisi", "eklenme_ts", "son_tarama_ts", "aktif", "kaynak" if "kaynak" in hedefler[0] else "aktif"]]
+        hedef_df = hedef_df.loc[:, ~hedef_df.columns.duplicated()]
+        if "eklenme_ts" in hedef_df:
+            hedef_df["eklenme_ts"] = hedef_df["eklenme_ts"].apply(db.lokal_zaman)
+        if "son_tarama_ts" in hedef_df:
+            hedef_df["son_tarama_ts"] = hedef_df["son_tarama_ts"].apply(db.lokal_zaman)
+        st.dataframe(hedef_df, width="stretch")
+
+        hedef_secimi = st.selectbox("İşlem yapılacak hedef sayfa", [h["username"] for h in hedefler])
+        secili_hedef = next((h for h in hedefler if h["username"] == hedef_secimi), hedefler[0])
+        st.caption(
+            f"**{hedef_secimi}** · post_sayisi={secili_hedef.get('post_sayisi', DISCOVERY_POST_SAYISI)} · "
+            f"son tarama={db.lokal_zaman(secili_hedef.get('son_tarama_ts')) or 'henüz yok'}"
+        )
+        sil_col, tani_col = st.columns(2)
+        if sil_col.button("Hedef sayfayı sil"):
+            db.hedef_sil(hedef_secimi)
+            st.success("Hedef sayfa silindi.")
+            st.rerun()
+        if tani_col.button("Sayfa teşhisi"):
+            try:
+                client = ig_client.client_al()
+                sayfa_teşhisi = discovery.sayfa_diagnostik(client, hedef_secimi, post_sayisi=1)
+                st.json(sayfa_teşhisi)
+            except Exception as exc:
+                st.error(f"Sayfa teşhisi başarısız: {exc}")
+    else:
+        st.info("Aktif hedef sayfa yok.")
+
+# ------------------------------ Tek tarama ------------------------------
+with tek_tab:
+    st.subheader("Seçili aktif hedefleri tara")
+    if not hedefler:
+        st.info("Önce Hedef sayfalar sekmesinden hedef ekleyin.")
+
+    if st.button("Taramayı başlat", type="primary", disabled=not hedefler):
+        log_mesajlari: list[str] = []
+        status = st.status("Tarama çalışıyor...", expanded=True)
+        canli_log = st.empty()
+        hata_kutusu = st.empty()
+
+        try:
+            client = ig_client.client_al()
+        except Exception as exc:
+            st.error(f"Instagram session yok: {exc}")
+            st.stop()
+
+        toplam_cekilen = 0
+        tarama_hatalari: list[str] = []
+
+        for idx, hedef in enumerate(hedefler, start=1):
+            sayfa = hedef["username"]
+            status.update(label=f"Sayfa {idx}/{len(hedefler)}: {sayfa}")
+            log_mesajlari.append(f"**{sayfa}** taraması başladı.")
+            canli_log.markdown("\n\n".join(log_mesajlari[-30:]))
+
+            def ilerleme(i: int, total: int, mesaj: str, sayfa: str = sayfa) -> None:
+                log_mesajlari.append(f"{sayfa}: {mesaj}")
+                canli_log.markdown("\n\n".join(log_mesajlari[-30:]))
+
+            try:
+                sonuc = discovery.sayfa_tara(client, sayfa, int(hedef.get("post_sayisi") or DISCOVERY_POST_SAYISI), ilerleme)
+                toplam_cekilen += int(sonuc.get("cekilen_liker") or 0)
+                for hata in sonuc.get("hatalar") or []:
+                    tarama_hatalari.append(f"{sayfa}: {hata}")
+                log_mesajlari.append(
+                    f"**{sayfa}** bitti. Liker={sonuc.get('cekilen_liker', 0)}, "
+                    f"post={sonuc.get('post_sayisi', 0)}, hata={len(sonuc.get('hatalar') or [])}"
+                )
+            except Exception as exc:
+                hata = f"{sayfa}: {exc}"
+                tarama_hatalari.append(hata)
+                log_mesajlari.append(f"**{sayfa}** hata: `{exc}`")
+                db.log_yaz("HATA", "discovery", hata)
+            canli_log.markdown("\n\n".join(log_mesajlari[-30:]))
+
+        status.update(label="Tarama tamamlandı.", state="complete", expanded=False)
+        st.success(f"Toplam çekilen liker kaydı: {toplam_cekilen}")
+        if tarama_hatalari:
+            hata_kutusu.warning("Bazı işlemlerde hata oluştu:\n\n" + "\n".join(f"- {h}" for h in tarama_hatalari[:50]))
+
+# ------------------------------ Otomatik pipeline ------------------------------
+with oto_tab:
+    st.subheader("Otomatik pipeline")
+    st.caption(
+        "Aktif hedefleri tarar → sınıflandırır → `kabul` verenleri derin toplar → "
+        "derin VLM + segment çalıştırır. **Takip atmaz.** `DUR` verene kadar sürekli tekrarlar."
+    )
+
+    aktif_hedefler_ozet = db.hedef_listele(aktif=True)
+    if aktif_hedefler_ozet:
+        st.dataframe(
+            pd.DataFrame(aktif_hedefler_ozet)[["username", "post_sayisi", "son_tarama_ts"]],
+            width="stretch",
+        )
+    else:
+        st.info("Otomatik pipeline için aktif hedef ekleyin.")
+
+    surekli = st.checkbox("Sürekli tekrarla", value=True)
+    otomatik_model = vlm_analyzer._model_al()
+    st.caption(f"Model: `{otomatik_model}`")
+
+    auto_col1, auto_col2, auto_col3 = st.columns(3)
+    if auto_col1.button("Otomatik başlat", type="primary"):
+        try:
+            client = ig_client.client_al()
+            otomatik.baslat(client, model=otomatik_model, surekli=surekli)
+            st.success("Otomatik pipeline başlatıldı.")
+        except Exception as exc:
+            st.error(f"Otomatik pipeline başlatılamadı: {exc}")
+            db.log_yaz("HATA", "pipeline", str(exc))
+
+    if auto_col2.button("Tek döngü çalıştır", disabled=otomatik.durum_al().get("calisiyor", False)):
+        try:
+            client = ig_client.client_al()
+            otomatik.stop_event.clear()
+            otomatik.tek_dongu(client, model=otomatik_model)
+            st.success("Tek döngü tamamlandı.")
+        except Exception as exc:
+            st.error(f"Tek döngü hatası: {exc}")
+            db.log_yaz("HATA", "pipeline", str(exc))
+
+    if auto_col3.button("DUR", type="secondary"):
+        otomatik.durdur()
+        st.warning("Dur isteği gönderildi. Mevcut çağrı güvenli şekilde kapanıyor.")
+
+    durum = otomatik.durum_al()
+    m1, m2, m3, m4, m5 = st.columns(5)
+    m1.metric("Çalışıyor", "Evet" if durum["calisiyor"] else "Hayır")
+    m2.metric("Döngü", durum["dongu"])
+    m3.metric("Kuyruk", durum["kuyruk"])
+    m4.metric("Kabul", durum["kabul_sayisi"])
+    m5.metric("Token", f"{durum['bugun_token']} / {durum['token_limit']}")
+
+    with st.expander("Otomatik pipeline logu", expanded=True):
+        if st.button("Logu yenile"):
+            durum = otomatik.durum_al()
+        loglar = durum["mesajlar"]
+        if loglar:
+            log_df = pd.DataFrame(loglar)
+            log_df["ts"] = log_df["ts"].apply(db.lokal_zaman)
+            st.dataframe(log_df, width="stretch")
+        else:
+            st.info("Henüz otomatik pipeline logu yok.")
+        if durum.get("son_hata"):
+            st.error(durum["son_hata"])
+
+# Son tarama özeti
+st.divider()
+son_taramalar = [h.get("son_tarama_ts") for h in db.hedef_listele(aktif=True) if h.get("son_tarama_ts")]
+if son_taramalar:
+    st.caption("Son tarama (lokal): " + db.lokal_zaman(max(son_taramalar)))
+else:
+    st.caption("Henüz tarama yapılmadı.")
+
+st.warning(KVKK_UYARISI)

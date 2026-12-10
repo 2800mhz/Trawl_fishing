@@ -1,0 +1,68 @@
+"""IG OSINT projesi için sabitler, yollar ve çalışma sınırları."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+BASE_DIR = Path(__file__).parent
+DATA_DIR = BASE_DIR / "data"
+PP_CACHE = DATA_DIR / "pp_cache"
+POST_CACHE = DATA_DIR / "post_cache"
+LINK_CACHE = DATA_DIR / "link_cache"
+DB_PATH = DATA_DIR / "app.db"
+PROMPTS_PATH = DATA_DIR / "prompts.yaml"
+SESSION_DIR = BASE_DIR / "sessions"
+CONFIG_OVERRIDES_PATH = DATA_DIR / "config_overrides.json"
+SESSION_FILE = SESSION_DIR / "session.json"
+
+for klasor in (DATA_DIR, PP_CACHE, POST_CACHE, LINK_CACHE, SESSION_DIR):
+    klasor.mkdir(parents=True, exist_ok=True)
+
+# fal.ai
+FAL_KEY_ENV = os.getenv("FAL_KEY", "")  # .env yedeği; paneldeki anahtar önceliklidir.
+FAL_MODEL_DEFAULT = "fal-ai/qwen2.5-vl-7b-instruct"
+FAL_MODEL_KALITE = "fal-ai/qwen2.5-vl-72b-instruct"
+FAL_PARALEL_WORKER = 8
+FAL_TIMEOUT = 60
+FAL_RETRY_SAYISI = 3
+FAL_RETRY_SLEEP = (2, 4, 8, 16)
+
+# Bütçe
+GUNLUK_TOKEN_LIMIT = 2_000_000  # input token
+VLM_CACHE_SAAT = 24  # aynı username / içerik için cache süresi
+
+# Instagram oran sınırları (hardcoded sleep kullanılmaz)
+LIKER_SLEEP = (45, 90)
+PROFIL_SLEEP = (20, 45)
+POST_SLEEP = (5, 10)
+NETWORK_SLEEP = (3, 6)
+SAYFA_SLEEP = (60, 120)
+PIPELINE_SLEEP = (60, 120)
+GUNLUK_LIKER_LIMIT = 300
+GUNLUK_PROFIL_LIMIT = 100
+GUNLUK_POST_LIMIT = 100
+
+# Sınıflandırma
+KADIN_ESIK = 0.60
+ERKEK_ESIK = 0.60
+TAKIP_LISTE_GUVEN_ESIK = 0.75
+
+# Derin VLM
+DERIN_POST_SAYISI = 6
+TEMEL_POST_SAYISI = 12
+
+# Pipeline
+DISCOVERY_POST_SAYISI = 5
+COLLECTOR_POST_SAYISI = 12
+COLLECTOR_NETWORK_LIMIT = 100
+
+# KVKK ve sabit uyarı
+KVKK_UYARISI = (
+    "Bu araç kişisel veri toplar. KVKK kapsamındadır. "
+    "Kullanım sorumluluğu kullanıcıya aittir."
+)
