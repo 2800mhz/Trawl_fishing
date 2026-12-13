@@ -1460,11 +1460,11 @@ KRITER_SYSTEM_PROMPT = """Sen titiz bir OSINT profil eleme ve ayıklama analisti
 DÜŞÜNME ADIMLARI:
 1. Hesap gerçek bir birey mi (gercek_kisi), yoksa işletme/tema/bot mu?
 2. İlişki / partner durumu: Bio'da 💍, ❤️ @kullanici, 🔒, baş harf+kalp, özel tarih, evli/nişanlı/sevgilim/anne gibi partner sinyali var mı?
-3. Konum / şehir durumu: Bio'daki şehir, semt/ilçe (örn. Bornova/Karşıyaka -> İzmir), plaka (35/34/06) veya üniversite (Ege/DEÜ/İYTE/Yaşar -> İzmir) kanıtları ne diyor?
+3. Konum / şehir durumu: Bio'daki şehir, semt/ilçe (örn. Kadıköy/Beşiktaş -> İstanbul), plaka (34/06/35) veya üniversite (İTÜ/ODTÜ/Ege vb.) kanıtları ne diyor?
 4. Yaş, meslek, okul, ilgi alanı ve diğer kriterler uyuyor mu?
 5. Karar ver:
    - `UYGUN`: Kriterle açıkça uyumlu (veya elenmesini gerektiren bir engel yok ve pozitif kanıtlar güçlü).
-   - `ELENDI`: Kriteri açıkça ihlal ediyor (örn. İzmir istendi ama Ankara'da; erkek arkadaşı olmasın istendi ama 💍/@partner var; kadın istendi ama erkek/işletme).
+   - `ELENDI`: Kriteri açıkça ihlal ediyor (örn. belirli bir şehir istendi ama farklı şehirde; gerçek kişi istendi ama işletme/bot).
    - `BELIRSIZ`: Kriter için bio/profilde yeterli kanıt yok (örn. şehir hiç yazılmamışsa elenmez ama kesin uygun da denmez -> BELIRSIZ).
 
 ZORUNLU KURALLAR:
@@ -1487,12 +1487,12 @@ def yerel_kriter_ayikla(kriter: str, kullanicilar: list[dict[str, Any]]) -> list
 
     k_kucuk = bio_parser._turkce_kucuk(kriter or "")
     hedef_sehirler = [s.group(0) for s in bio_parser.SEHIR_DESENI.finditer(k_kucuk)]
-    sevgili_olmasin = any(
+    iliski_haric = any(
         x in k_kucuk
-        for x in ("sevgilisi olmasın", "sevgilisi olmayan", "erkek arkadaşı olmasın", "erkek arkadaşı olmayan", "bekar", "evli olmasın", "ilişkisi olmayan")
+        for x in ("ilişkisi olmayan", "bekar", "evli olmayan")
     )
-    sadece_kadin = any(x in k_kucuk for x in ("kadın", "kadin", "kız", "kiz", "bayan"))
-    sadece_erkek = any(x in k_kucuk for x in ("erkek", "bay")) and not ("erkek arkadaş" in k_kucuk)
+    sadece_kadin = any(x in k_kucuk for x in ("kadın", "kadin"))
+    sadece_erkek = any(x in k_kucuk for x in ("erkek",))
     sadece_gercek = any(x in k_kucuk for x in ("gerçek", "gercek", "insan", "birey"))
 
     sonuclar: list[dict[str, Any]] = []
@@ -1527,8 +1527,8 @@ def yerel_kriter_ayikla(kriter: str, kullanicilar: list[dict[str, Any]]) -> list
             elendi = True
             nedenler.append("Cinsiyet kadın")
 
-        # 3. İlişki durumu
-        if sevgili_olmasin:
+        # 3. İlişki durumu (kriterde açıkça belirtildiyse)
+        if iliski_haric:
             if iliski["durum"] in ("var_evli_nisanli", "var_sevgili_muhtemel"):
                 elendi = True
                 nedenler.append(f"Partner/ilişki sinyali: {'; '.join(iliski['kanitlar'])}")
