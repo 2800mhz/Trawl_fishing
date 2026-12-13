@@ -13,8 +13,8 @@ from config import GUNLUK_TOKEN_LIMIT, KVKK_UYARISI
 from modules import collector, ui, vlm_analyzer
 
 ui.tema_uygula()
-st.title("Derin Toplama")
-st.warning(KVKK_UYARISI)
+st.title(ui.t("Derin Toplama", "Deep Collection"))
+st.warning(ui.t(KVKK_UYARISI, "This tool collects personal data (OSINT). Usage responsibility belongs to the user."))
 db.kur()
 
 

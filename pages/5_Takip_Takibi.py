@@ -15,8 +15,8 @@ from config import KVKK_UYARISI, PROFIL_SLEEP
 from modules import ui
 
 ui.tema_uygula()
-st.title("Takip Takibi")
-st.warning(KVKK_UYARISI)
+st.title(ui.t("Takip Takibi", "Outreach & Network Tracking"))
+st.warning(ui.t(KVKK_UYARISI, "This tool collects personal data (OSINT). Usage responsibility belongs to the user."))
 db.kur()
 
 DURUM_SIRASI = ["yok", "beklemede", "kabul", "ret"]

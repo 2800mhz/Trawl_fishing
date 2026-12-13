@@ -12,8 +12,8 @@ from config import CONFIG_OVERRIDES_PATH, FAL_KEY_ENV, GUNLUK_TOKEN_LIMIT, KVKK_
 from modules import ui, vlm_analyzer
 
 ui.tema_uygula()
-st.title("VLM Ayarları")
-st.warning(KVKK_UYARISI)
+st.title(ui.t("VLM Ayarları", "VLM Settings"))
+st.warning(ui.t(KVKK_UYARISI, "This tool collects personal data (OSINT). Usage responsibility belongs to the user."))
 db.kur()
 
 def _overrides_al() -> dict[str, Any]:
@@ -130,7 +130,7 @@ elif oran >= 0.8:
 
 # ------------------------------ Hedef Persona & Güven Skalası ------------------------------
 st.divider()
-st.subheader("Hedef Persona & Güven Skalası Promptu")
+st.subheader(ui.t("Hedef Persona & Güven Skalası Promptu", "Target Persona & Trust-Scale Prompt"))
 st.caption(
     "Sistemin hangi hedef kitleyi (akademisyen, influencer, teknoloji/kurucu vb.) arayacağını "
     "ve güven/gerçeklik skorunu neye göre puanlayacağını buradan promptlayabilirsiniz."

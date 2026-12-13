@@ -8,14 +8,16 @@ import db
 from config import KVKK_UYARISI
 from modules import ui, vlm_analyzer
 
-st.set_page_config(page_title="Trawl Fishing · Etik OSINT", layout="wide")
+st.set_page_config(page_title="Trawl Fishing · OSINT", layout="wide")
 ui.tema_uygula()
 db.kur()
 
 st.title("Trawl Fishing")
 st.caption(
-    "Akademisyen, araştırmacı, içerik üreticisi (influencer) veya teknoloji toplulukları gibi "
-    "hedef kitleleri etik sınırlar içinde keşfetmek ve analiz etmek için lokal, promptlanabilir OSINT paneli."
+    ui.t(
+        "Hedef kitleleri (içerik üreticileri, sektör profesyonelleri, akademisyenler, topluluklar) etik sınırlar içinde keşfetmek ve analiz etmek için lokal, promptlanabilir OSINT paneli.",
+        "Local, promptable OSINT workspace for ethical target-audience discovery, multi-pass profiling, and intelligence reporting.",
+    )
 )
 
 kullanicilar = db.kullanici_listele()
@@ -24,27 +26,38 @@ raporlanan = [k for k in kullanicilar if k.get("osint_rapor_ts")]
 persona = vlm_analyzer.persona_ayari_al()
 
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("Toplam Profil", len(kullanicilar))
-c2.metric("Sınıflandırılan", len(siniflandirilan))
-c3.metric("Kapsamlı Rapor", len(raporlanan))
-c4.metric("Bugün Token", db.bugun_token_toplam())
+c1.metric(ui.t("Toplam Profil", "Total Profiles"), len(kullanicilar))
+c2.metric(ui.t("Sınıflandırılan", "Classified"), len(siniflandirilan))
+c3.metric(ui.t("Kapsamlı Rapor", "Full Reports"), len(raporlanan))
+c4.metric(ui.t("Bugün Token", "Tokens Today"), db.bugun_token_toplam())
 
-st.info(f"**Aktif Hedef Persona:** `{persona['preset']}` — {persona['prompt']}")
+st.info(f"**{ui.t('Aktif Hedef Persona', 'Active Target Persona')}:** `{persona['preset']}` — {persona['prompt']}")
 
 st.divider()
-st.subheader("Sistem Nasıl Çalışır?")
+st.subheader(ui.t("Sistem Nasıl Çalışır?", "How It Works"))
 st.markdown(
-    """
-1. **Ayarlar & VLM Ayarları** → Instagram oturumunu bağlayın, fal.ai API anahtarınızı girin ve **Hedef Persona & Güven Skalası Promptu**nu (Akademisyen, Influencer, Teknoloji veya Özel) belirleyin.
-2. **Tarama (Discovery)** → Hedef topluluk/sayfaların son paylaşımlarından etkileşimde bulunan profilleri oran sınırlarına (rate limit) uyarak toplar.
-3. **Bio Varlık Çıkarımı & Kalibreli Sınıflandırma** → Her profilin bio'sundan üniversite/bölüm kısaltmaları, şehir/semt, `@mention` ilişkileri, alıntılar ve harici linkler çıkarılır. VLM görseli + metin + hesap metrikleri birleştirilerek **hesap tipi** (`gercek_kisi`, `isletme_marka`, `tema_sayfasi`, `bot_supheli`) ve **kalibre edilmiş güven/gerçeklik skoru** üretilir.
-4. **Kriterle Ayır & Ayıkla** → Doğal dilde yazdığınız kurallara göre (örn. *"Akademisyen veya araştırmacı olan gerçek profilleri ayıkla"*) profiller adım adım değerlendirilip `UYGUN` / `ELENDI` / `BELIRSIZ` olarak ayıklanır.
-5. **Profil Detay & Kapsamlı Rapor** → Bilinmeyen kısaltmalar, alıntılar ve harici linkler web üzerinden araştırılır; tüm sinyaller 7 bölümlü kanıta dayalı bir istihbarat raporunda sentezlenir.
-"""
+    ui.t(
+        """
+1. **Ayarlar & VLM Ayarları** → Instagram oturumunu bağlayın, fal.ai API anahtarınızı girin ve **Hedef Persona & Güven Skalası Promptu**nu belirleyin.
+2. **Akıllı Keşif (v2)** → Etkileşim değeri yüksek postlardan liker + yorumcuları (`co_occurrence` sadakat skoruyla) rate-limit uyumlu toplar.
+3. **3 Geçişli Sınıflandırma & Kalibrasyon** → Bot ön elemesi (`≥0.60`), Pass 1/2/3 çoklu-sinyal analizi ve çelişki matrisi ile profilleri ayırır.
+4. **Kriterle Ayır & Ayıkla** → Doğal dilde yazdığınız kurallara göre profilleri `UYGUN` / `ELENDI` / `BELIRSIZ` olarak ayıklar ve CSV üretir.
+5. **7 Katmanlı Konum, 5 Katmanlı Anlatı & İnceleme Kuyruğu** → Gözlem ve spekülasyonu ayırır; belirsiz profilleri Ground Truth için kuyruğa alır.
+""",
+        """
+1. **Settings & VLM Settings** → Connect your Instagram session, configure your fal.ai API key, and customize the **Target Persona & Trust-Scale Prompt**.
+2. **Smart Discovery (v2)** → Scores high-signal posts and collects likers + commenters (with `co_occurrence` loyalty weighting) under strict rate limits.
+3. **3-Pass Classification & Calibration** → Applies pre-VLM bot filtering (`≥0.60`), Pass 1/2/3 multi-modal analysis, and a cross-modal conflict matrix.
+4. **Natural-Language Criteria Triage** → Filters profiles against custom criteria into `UYGUN` (Match) / `ELENDI` (Rejected) / `BELIRSIZ` (Uncertain) with CSV export.
+5. **7-Layer Location, 5-Layer Narrative & Review Queue** → Separates observed facts from speculation and routes ambiguous profiles to a Ground Truth review queue.
+""",
+    )
 )
 
 st.divider()
 st.warning(
-    f"{KVKK_UYARISI} Bu yazılım yalnızca açık kaynaklı (OSINT) araştırma, topluluk analizi ve "
-    "meşru hedef kitle keşfi amacıyla tasarlanmıştır; otomatik takip/spam işlemi yapmaz."
+    ui.t(
+        f"{KVKK_UYARISI} Bu yazılım yalnızca açık kaynaklı (OSINT) araştırma ve meşru hedef kitle keşfi içindir; otomatik takip/spam yapmaz.",
+        "This tool processes public profile data (OSINT) under KVKK/GDPR responsibility. It performs no automated following or spam actions.",
+    )
 )

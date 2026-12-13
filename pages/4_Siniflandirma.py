@@ -14,8 +14,8 @@ from config import GUNLUK_TOKEN_LIMIT, KADIN_ESIK, KVKK_UYARISI, TAKIP_LISTE_GUV
 from modules import classifier_v2, quality, ui, vlm_analyzer
 
 ui.tema_uygula()
-st.title("Sınıflandırma")
-st.warning(KVKK_UYARISI)
+st.title(ui.t("Sınıflandırma", "Classification & Triage"))
+st.warning(ui.t(KVKK_UYARISI, "This tool collects personal data (OSINT). Usage responsibility belongs to the user."))
 db.kur()
 
 
@@ -65,10 +65,10 @@ kalan_token = max(0, GUNLUK_TOKEN_LIMIT - bugun)
 model = vlm_analyzer._model_al()
 
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("Kuyrukta", len(kuyruk))
-c2.metric("Bugün token", bugun)
-c3.metric("Kalan token", kalan_token)
-c4.metric("Bugünkü bütçe doluluk", f"%{min(100, int(bugun / GUNLUK_TOKEN_LIMIT * 100)) if GUNLUK_TOKEN_LIMIT else 0}")
+c1.metric(ui.t("Kuyrukta", "In Queue"), len(kuyruk))
+c2.metric(ui.t("Bugün token", "Tokens Today"), bugun)
+c3.metric(ui.t("Kalan token", "Remaining Tokens"), kalan_token)
+c4.metric(ui.t("Bugünkü bütçe doluluk", "Daily Budget Usage"), f"%{min(100, int(bugun / GUNLUK_TOKEN_LIMIT * 100)) if GUNLUK_TOKEN_LIMIT else 0}")
 
 st.caption(f"Model: `{model}`. Günlük limit: {GUNLUK_TOKEN_LIMIT:,} input token.".replace(",", "."))
 if bugun >= GUNLUK_TOKEN_LIMIT:

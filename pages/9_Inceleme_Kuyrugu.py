@@ -14,8 +14,8 @@ from config import KVKK_UYARISI
 from modules import classifier_v2, quality, ui
 
 ui.tema_uygula()
-st.title("İnceleme Kuyruğu")
-st.warning(KVKK_UYARISI)
+st.title(ui.t("İnceleme Kuyruğu", "Review Queue (Ground Truth)"))
+st.warning(ui.t(KVKK_UYARISI, "This tool collects personal data (OSINT). Usage responsibility belongs to the user."))
 db.kur()
 
 kuyruk = db.inceleme_kuyrugu_listele()
@@ -23,10 +23,10 @@ ground_truth = db.ground_truth_listele()
 ozet = quality.sinyal_saglik_ozeti()
 
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("İnceleme Kuyruğu", len(kuyruk))
-c2.metric("Çelişkili Profil", ozet["celiskili_sayisi"])
-c3.metric("Ground Truth (Etiketli)", len(ground_truth))
-c4.metric("Pass 3 Uzman Onay", ozet["pass3"])
+c1.metric(ui.t("İnceleme Kuyruğu", "Review Queue"), len(kuyruk))
+c2.metric(ui.t("Çelişkili Profil", "Conflicted Profiles"), ozet["celiskili_sayisi"])
+c3.metric(ui.t("Ground Truth (Etiketli)", "Ground Truth (Labeled)"), len(ground_truth))
+c4.metric(ui.t("Pass 3 Uzman Onay", "Pass 3 Expert Approved"), ozet["pass3"])
 
 st.caption(
     "Güveni düşük (<0.60), belirsiz veya sinyaller arası çelişkisi (>0.30) bulunan profiller burada listelenir. "

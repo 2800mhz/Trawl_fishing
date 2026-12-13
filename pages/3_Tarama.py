@@ -11,8 +11,8 @@ from config import DISCOVERY_POST_SAYISI, GUNLUK_LIKER_LIMIT, KVKK_UYARISI
 from modules import discovery, discovery_v2, pipeline, ui, vlm_analyzer
 
 ui.tema_uygula()
-st.title("Tarama")
-st.warning(KVKK_UYARISI)
+st.title(ui.t("Tarama", "Discovery & Scanning"))
+st.warning(ui.t(KVKK_UYARISI, "This tool collects personal data (OSINT). Usage responsibility belongs to the user."))
 db.kur()
 
 hedefler = db.hedef_listele(aktif=True)
@@ -21,12 +21,16 @@ durum = otomatik.durum_al()
 
 # KPI
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("Toplam liker", db.liker_sayisi())
-c2.metric("Aktif hedef", len(hedefler))
-c3.metric("Bugün toplanan", db.liker_gunluk_sayisi())
-c4.metric("Kuyruk", durum["kuyruk"])
+c1.metric(ui.t("Toplam liker", "Total Likers"), db.liker_sayisi())
+c2.metric(ui.t("Aktif hedef", "Active Targets"), len(hedefler))
+c3.metric(ui.t("Bugün benzersiz", "Unique Today"), db.liker_gunluk_benzersiz_sayisi())
+c4.metric(ui.t("Kuyruk", "Queue"), durum["kuyruk"])
 
-hedef_tab, tek_tab, oto_tab = st.tabs(["Hedef sayfalar", "Tek tarama", "Otomatik pipeline"])
+hedef_tab, tek_tab, oto_tab = st.tabs([
+    ui.t("Hedef sayfalar", "Target Pages"),
+    ui.t("Tek tarama", "Single Scan"),
+    ui.t("Otomatik pipeline", "Auto Pipeline"),
+])
 
 # ------------------------------ Hedefler ------------------------------
 with hedef_tab:

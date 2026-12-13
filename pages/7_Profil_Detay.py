@@ -15,8 +15,8 @@ from config import KVKK_UYARISI, TEMEL_POST_SAYISI
 from modules import bio_parser, classifier_v2, interpreter, location_engine, quality, ui, vlm_analyzer
 
 ui.tema_uygula()
-st.title("Profil Detay")
-st.warning(KVKK_UYARISI)
+st.title(ui.t("Profil Detay", "Profile Intelligence"))
+st.warning(ui.t(KVKK_UYARISI, "This tool collects personal data (OSINT). Usage responsibility belongs to the user."))
 db.kur()
 
 
@@ -65,7 +65,7 @@ def _chart_bar(df: pd.DataFrame, title: str) -> None:
         st.plotly_chart(fig, width="stretch")
 
 
-arama = st.text_input("Username arama", placeholder="kullanici_adi").strip().lstrip("@").lower()
+arama = st.text_input(ui.t("Username arama", "Search username"), placeholder="username").strip().lstrip("@").lower()
 username = arama
 
 if not username:

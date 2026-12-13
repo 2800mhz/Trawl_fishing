@@ -1,60 +1,51 @@
 # Trawl Fishing
 
-**Trawl Fishing**, açık kaynaklı (OSINT) sosyal medya verilerinden **doğru hedef kitleyi keşfetmek, ayıklamak ve anlamlandırmak** için geliştirilmiş, lokal ve promptlanabilir bir **Türkçe Profil İstihbarat Paneli**dir.
+**Trawl Fishing** is a local, promptable **OSINT audience-discovery and profile intelligence workspace** built with Python, Streamlit, SQLite (WAL), and Vision-Language Models (fal.ai / OpenRouter).
 
-İster bir topluluk yöneticisi, ister marka/ajans, ister araştırmacı ya da ürün geliştirici olun; aradığınız kitleyi (niş içerik üreticileri, sektör profesyonelleri, akademisyenler, teknoloji toplulukları, belirli şehir/üniversite çevreleri vb.) kendi belirlediğiniz kurallara ve güven skalasına göre bulup analiz etmenizi sağlar.
+Designed for community managers, researchers, agencies, and product builders, it discovers, verifies, and triages public social profiles according to **user-defined persona prompts and calibrated trust scales**—without automated following or spam.
 
-> **Etik & KVKK Çerçevesi:** Araç yalnızca kamuya açık profil sinyallerini inceler; otomatik takip, mesaj veya spam işlemi yapmaz. Kişisel veri işleme süreçleri KVKK/GDPR kapsamındadır ve kullanım sorumluluğu kullanıcıya aittir. Gelir, siyasi görüş, mezhep, köken, sağlık, cinsellik veya suç tahmini yapılmaz.
-
----
-
-## Ne İşe Yarar?
-
-Klasik araçlar profilleri "3 kelimelik yüzeysel ilgi alanı" ve rastgele güven puanlarıyla etiketler. **Trawl Fishing** ise her profili katmanlı biçimde okur:
-
-1. **Hedef Kitleyi & Güven Skalasını Kendin Promptla**
-   - Sistemin neye "uygun" ve "güvenilir" diyeceğini sabit kodlara mahkûm etmezsiniz.
-   - Panelden hazır şablonlardan birini seçebilir veya kendi **Hedef Persona & Güven Skalası Promptu**nuzu yazabilirsiniz.
-
-2. **Gerçek Kişi / Sayfa / Bot Ayrımı**
-   - Profil fotoğrafı tipi (`pp_tipi`), isim tutarlılığı, bio sinyalleri ve takip/takipçi dengesi çapraz kontrol edilir.
-   - Hesabın gerçek bir birey mi (`gercek_kisi`), işletme/marka mı (`isletme_marka`), tema/mizah sayfası mı (`tema_sayfasi`) yoksa bot/spam şüphesi mi (`bot_supheli`) olduğu kanıtlı gerekçesiyle ayrılır.
-
-3. **Derin Bio Okuma & Varlık Çıkarımı**
-   - Üniversite ve bölüm kısaltmalarını (`İTÜ`, `ODTÜ`, `DEÜ`, `CENG`, `EEE` vb.) tam adlarına çözer.
-   - Şehir, ilçe/semt (`Bornova`, `Kadıköy`, `Çankaya` vb.), plaka ve kampüs üzerinden konum çıkarımı yapar.
-   - Bio'daki `@mention` bağlamlarını (iş/proje, yedek hesap, arkadaş/partner), alıntı/replikleri, dini/kültürel ifadeleri ve harici platform linklerini (`Linktree`, `GitHub`, `LinkedIn`, `YouTube`, `Spotify` vb.) yakalar.
-
-4. **Doğal Dille "Kriterle Ayır & Ayıkla"**
-   - Karmaşık filtrelerle uğraşmak yerine Türkçe kriter yazarsınız *(ör. "İstanbul veya İzmir'deki yazılım/tasarım odaklı gerçek profilleri ayıkla")*.
-   - Sistem **0-token yerel kurallarla** veya **adım adım düşünen LLM** ile profilleri `UYGUN` / `ELENDI` / `BELIRSIZ` olarak ayırır, gerekçesini yazar ve CSV olarak dışa aktarır.
-
-5. **Canlı Web Araştırması & Kapsamlı Profil Raporu**
-   - Profil detay sayfasında bilinmeyen kısaltmalar, alıntılar ve Linktree alt linkleri web üzerinden araştırılır; tüm sinyaller 7 bölümlü, kanıta dayalı bir raporda birleştirilir.
+> **Ethics & Privacy Notice:** Trawl Fishing analyzes publicly available profile signals only and performs no automated following, messaging, or spam actions. Personal data processing is subject to KVKK/GDPR; usage responsibility rests solely with the operator. Income, political views, religious sect, ethnicity, health, sexuality, or criminal predictions are strictly prohibited.
 
 ---
 
-## Sistem Akışı
+## Key Capabilities
 
-```text
-Hedef Sayfalar (Discovery)
-   │  └─ Son paylaşımlardan etkileşimdeki profiller (rate-limit uyumlu)
-   ▼
-Bio Varlık Çıkarımı + İsim/Hesap Sinyalleri
-   │  └─ Okul, bölüm, şehir/semt, @mention, link, alıntı
-   ▼
-Promptlanabilir VLM/LLM Sınıflandırma & Kalibrasyon
-   │  └─ Hesap tipi + kalibreli gerçeklik/güven skoru + gerekçe
-   ▼
-Kriterle Ayır & Ayıkla  ──►  UYGUN / ELENDI / BELIRSIZ + CSV
-   │
-   ▼
-Web Araştırması & Kapsamlı Profil İstihbarat Raporu
-```
+### 1. Promptable Target Persona & Trust Scale
+- Instead of hardcoded scoring, configure **who the system looks for** and **how trust/relevance is scored** directly in the UI (`VLM Settings`).
+- Built-in presets (**General Ethical Profiling**, **Academics & Researchers**, **Creators & Influencers**, **Tech & Founders**) or a **Custom Free-Text Prompt**.
+- Bilingual UI with instant **Turkish (TR) / English (EN)** switching in the sidebar.
+
+### 2. Smart Discovery (`modules/discovery_v2.py`)
+- **High-Signal Post Selection:** Ranks posts using `(like_count / follower_count) * freshness_multiplier * media_type_weight` and filters out anomalous shadowbanned/bot-spiked posts.
+- **Likers + Commenters:** Collects post likers and optional commenters (`yorumcular`, up to 100/post).
+- **Co-occurrence Loyalty Score:** Weights users appearing across multiple posts (`1.0` / `1.3` / `1.6`) and dual liker+commenter signals.
+- **Unique-User Rate Limiting:** Enforces daily limits per unique username under strict Instagram sleep intervals.
+
+### 3. Multi-Pass Classification & Quality Control (`modules/classifier_v2.py`, `modules/quality.py`)
+- **Pre-VLM Bot Filtering:** Multi-signal behavioral, visual, linguistic, and name-based `bot_skoru` (`>= 0.60` exits early as `bot_supheli` without spending VLM tokens).
+- **3-Pass Architecture:**
+  - **Pass 1:** Fast pre-classification on profile picture + bio + display name.
+  - **Pass 2:** Multi-modal review including up to 3 post images and captions for uncertain/mid-confidence profiles.
+  - **Pass 3:** Expert Detective pass synthesizing all signals for conflicted cases (`uzman_onay=1`).
+- **Cross-Modal Conflict Matrix:** Detects mismatches across name, PP, posts, bio, and network (`celiski_skoru > 0.30` → automatically flagged `belirsiz`).
+- **Quality Modes & Budget Estimator:** Choose `Fast`, `Balanced`, or `Deep` mode with upfront daily token-budget estimation.
+
+### 4. Deep Bio Entity Extraction & Criteria Triage (`modules/bio_parser.py`, `modules/bio_intel.py`)
+- Extracts structured entities: university/department abbreviations, graduation years, city/district/campus clues, `@mention` context (partner, backup, project/business), quotes/lyrics, religious/philosophical references, and external links (`Linktree`, `GitHub`, `LinkedIn`, `YouTube`, `Spotify`, etc.).
+- **Natural-Language Criteria Triage:** Filter profiles with plain-language rules using either **0-token local rules** or **step-by-step LLM reasoning** into `UYGUN` (Match) / `ELENDI` (Rejected) / `BELIRSIZ` (Uncertain) with CSV export.
+
+### 5. 7-Layer Location Fusion & 5-Layer Narrative (`modules/location_engine.py`, `modules/interpreter.py`)
+- **7-Layer Location Engine:** Fuses bio, post location tags, caption landmarks, hashtags, visual VLM cues, network locations, and timezone/dialect signals into `country / city / district` + confidence + conflict report.
+- **5-Layer Narrative Interpreter:** Summarizes demographics, behavior, interests/brands/venues, and social circle while strictly separating low-confidence inferences into a dedicated **`spekulasyonlar`** array (**Observation ≠ Speculation**).
+- **Live Web Research & Report:** Researches unknown abbreviations, quotes, and Linktree sub-links via DuckDuckGo (cached locally) and synthesizes a 7-section intelligence report.
+
+### 6. Review Queue & Signal Health (`pages/9_Inceleme_Kuyrugu.py`, `pages/8_Analiz.py`)
+- Dedicated **Review Queue** for ambiguous/conflicted profiles with manual labeling (**Ground Truth**) and one-click Pass 3 Expert execution.
+- **Signal Health Dashboard** tracking Pass 1/2/3 coverage, conflict rate, bot detections, and Ground Truth count.
 
 ---
 
-## Kurulum
+## Setup
 
 ```bash
 git clone https://github.com/2800mhz/Trawl_fishing.git
@@ -70,7 +61,7 @@ pip install -r requirements.txt
 cp .env.example .env   # PowerShell: Copy-Item .env.example .env
 ```
 
-`.env` dosyasına `FAL_KEY` ekleyebilir veya paneldeki **VLM Ayarları** sayfasından doğrudan girebilirsiniz.
+Set `FAL_KEY` in `.env` or enter it directly in the **VLM Settings** page.
 
 ```bash
 streamlit run app.py
@@ -78,16 +69,18 @@ streamlit run app.py
 
 ---
 
-## Proje Yapısı
+## Project Structure
 
-| Dosya / Klasör | Açıklama |
+| Path | Description |
 |---|---|
-| `app.py` | Ana panel, özet metrikler ve sistem akışı |
-| `db.py` | WAL modunda SQLite (`data/app.db`) ve otomatik şema migrasyonu |
-| `modules/ui.py` | Brutalist gri-mavi arayüz ve Plotly tema yardımcıları |
-| `modules/bio_parser.py` | Okul, bölüm, şehir/semt, `@mention`, alıntı, ilişki ve link ayrıştırıcı |
-| `modules/bio_intel.py` | Web araştırması (DuckDuckGo), Linktree analizi ve güven kalibrasyonu |
-| `modules/vlm_analyzer.py` | fal.ai / OpenRouter VLM çağrıları, token bütçesi, persona promptlama ve rapor sentezi |
-| `modules/discovery.py` & `collector.py` | Instagram rate-limit uyumlu veri toplama |
-| `modules/cross_signal.py` & `analyzer.py` | Hashtag, emoji, aktif saat, dil oranı ve KMeans segmentasyonu |
-| `pages/1_Ayarlar.py` .. `8_Analiz.py` | Çok sayfalı Streamlit arayüzü |
+| `app.py` | Home dashboard, workflow overview, and live metrics |
+| `db.py` | SQLite (WAL) schema, idempotent migrations, and query helpers |
+| `modules/ui.py` | Brutalist slate-blue theme, Plotly styling, and TR/EN i18n switcher |
+| `modules/discovery_v2.py` | Smart post scoring, co-occurrence, commenters, and unique-user limits |
+| `modules/classifier_v2.py` | 3-pass multi-modal classifier and budget estimator |
+| `modules/location_engine.py` | 7-layer location fusion engine |
+| `modules/interpreter.py` | 5-layer profile narrative with observation/speculation separation |
+| `modules/quality.py` | Multi-signal bot scoring, conflict matrix, and signal health |
+| `modules/bio_parser.py` & `bio_intel.py` | Bio entity extraction, DuckDuckGo research, and confidence calibration |
+| `modules/vlm_analyzer.py` | fal.ai / OpenRouter VLM client, token budgeting, persona prompts, and reports |
+| `pages/1_Ayarlar.py` .. `9_Inceleme_Kuyrugu.py` | Multi-page Streamlit interface |

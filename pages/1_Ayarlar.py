@@ -11,12 +11,12 @@ from config import KVKK_UYARISI
 from modules import ui
 
 ui.tema_uygula()
-st.title("Ayarlar")
-st.warning(KVKK_UYARISI)
+st.title(ui.t("Ayarlar", "Settings"))
+st.warning(ui.t(KVKK_UYARISI, "This tool collects personal data (OSINT). Usage responsibility belongs to the user."))
 
 db.kur()
 
-st.subheader("Instagram girişi")
+st.subheader(ui.t("Instagram girişi", "Instagram Login"))
 with st.form("ig_giris_formu", clear_on_submit=False):
     kullanici_adi = st.text_input("Instagram kullanıcı adı", placeholder="ornek_kullanici")
     sifre = st.text_input("Şifre", type="password")

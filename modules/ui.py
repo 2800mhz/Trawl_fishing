@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import streamlit as st
+
+from config import CONFIG_OVERRIDES_PATH
 
 PALET = {
     "bg": "#0f1419",
@@ -240,10 +243,62 @@ input:focus, textarea:focus {{
 """
 
 
+def _dil_oku() -> str:
+    if "ui_lang" in st.session_state and st.session_state["ui_lang"] in ("tr", "en"):
+        return str(st.session_state["ui_lang"])
+    if CONFIG_OVERRIDES_PATH.exists():
+        try:
+            veri = json.loads(CONFIG_OVERRIDES_PATH.read_text(encoding="utf-8"))
+            if veri.get("ui_lang") in ("tr", "en"):
+                st.session_state["ui_lang"] = veri["ui_lang"]
+                return str(veri["ui_lang"])
+        except (json.JSONDecodeError, OSError):
+            pass
+    return "tr"
+
+
+def _dil_kaydet(lang: str) -> None:
+    st.session_state["ui_lang"] = lang
+    try:
+        veri = json.loads(CONFIG_OVERRIDES_PATH.read_text(encoding="utf-8")) if CONFIG_OVERRIDES_PATH.exists() else {}
+    except (json.JSONDecodeError, OSError):
+        veri = {}
+    veri["ui_lang"] = lang
+    try:
+        CONFIG_OVERRIDES_PATH.parent.mkdir(parents=True, exist_ok=True)
+        CONFIG_OVERRIDES_PATH.write_text(json.dumps(veri, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def dil_al() -> str:
+    """Aktif arayüz dilini (`tr` veya `en`) döner."""
+
+    return _dil_oku()
+
+
+def t(tr_metin: str, en_metin: str) -> str:
+    """Seçili arayüz diline göre Türkçe veya İngilizce metin döner."""
+
+    return en_metin if dil_al() == "en" else tr_metin
+
+
 def tema_uygula() -> None:
-    """Brutalist gri-mavi OSINT temasını sayfaya uygular."""
+    """Brutalist gri-mavi OSINT temasını ve dil seçicisini sayfaya uygular."""
 
     st.markdown(BRUTALIST_CSS, unsafe_allow_html=True)
+    mevcut = _dil_oku()
+    secim = st.sidebar.radio(
+        "Dil / Language",
+        ["tr", "en"],
+        index=0 if mevcut == "tr" else 1,
+        format_func=lambda x: "Türkçe (TR)" if x == "tr" else "English (EN)",
+        horizontal=True,
+        key="_sidebar_ui_lang",
+    )
+    if secim != mevcut:
+        _dil_kaydet(secim)
+        st.rerun()
 
 
 def plotly_tema(fig: Any) -> Any:

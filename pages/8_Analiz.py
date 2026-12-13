@@ -16,8 +16,8 @@ from config import KVKK_UYARISI
 from modules import analyzer, quality, ui
 
 ui.tema_uygula()
-st.title("Analiz")
-st.warning(KVKK_UYARISI)
+st.title(ui.t("Analiz", "Analytics & Signal Health"))
+st.warning(ui.t(KVKK_UYARISI, "This tool collects personal data (OSINT). Usage responsibility belongs to the user."))
 db.kur()
 
 
@@ -146,7 +146,7 @@ else:
 st.caption(f"Toplam kullanıcı: {len(kullanicilar)} · Sınıflandırılan: {len(siniflandirilanlar)} · Bugün token: {db.bugun_token_toplam()}")
 
 st.divider()
-st.subheader("v2 Sinyal Sağlığı & Kalite Paneli")
+st.subheader(ui.t("v2 Sinyal Sağlığı & Kalite Paneli", "v2 Signal Health & Quality Dashboard"))
 saglik = quality.sinyal_saglik_ozeti()
 s1, s2, s3, s4, s5 = st.columns(5)
 s1.metric("Pass 1", saglik["pass1"])
