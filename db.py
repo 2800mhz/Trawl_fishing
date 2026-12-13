@@ -56,6 +56,25 @@ KULLANICI_KOLONLARI = {
     "kriter_skor",
     "kriter_neden",
     "kriter_sorgu",
+    "pass1_ts",
+    "pass2_ts",
+    "pass3_ts",
+    "sinyal_json",
+    "celiski_skoru",
+    "celiski_notu",
+    "bot_skoru",
+    "bot_alt_sinyaller",
+    "uzman_onay",
+    "post_gorsel_vlm",
+    "konum_v2_json",
+    "ulke",
+    "semt",
+    "konum_guven",
+    "anlati_json",
+    "manuel_etiket",
+    "manuel_hesap_tipi",
+    "manuel_not",
+    "manuel_ts",
     "derin_vlm_ilgi",
     "derin_vlm_mekan_tipleri",
     "derin_vlm_marka_ipuclari",
@@ -97,6 +116,7 @@ SEMA = """
 CREATE TABLE IF NOT EXISTS hedef_sayfalar(
     username TEXT PRIMARY KEY,
     post_sayisi INTEGER DEFAULT 5,
+    gunluk_liker_limit INTEGER DEFAULT 0,
     eklenme_ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     son_tarama_ts TIMESTAMP,
     aktif INTEGER DEFAULT 1
@@ -158,6 +178,26 @@ CREATE TABLE IF NOT EXISTS kullanicilar(
     kriter_skor REAL,
     kriter_neden TEXT,
     kriter_sorgu TEXT,
+
+    pass1_ts TIMESTAMP,
+    pass2_ts TIMESTAMP,
+    pass3_ts TIMESTAMP,
+    sinyal_json TEXT,
+    celiski_skoru REAL,
+    celiski_notu TEXT,
+    bot_skoru REAL,
+    bot_alt_sinyaller TEXT,
+    uzman_onay INTEGER DEFAULT 0,
+    post_gorsel_vlm TEXT,
+    konum_v2_json TEXT,
+    ulke TEXT,
+    semt TEXT,
+    konum_guven REAL,
+    anlati_json TEXT,
+    manuel_etiket TEXT,
+    manuel_hesap_tipi TEXT,
+    manuel_not TEXT,
+    manuel_ts TIMESTAMP,
 
     derin_vlm_ilgi TEXT,
     derin_vlm_mekan_tipleri TEXT,
@@ -253,6 +293,17 @@ CREATE TABLE IF NOT EXISTS log(
     modul TEXT,
     mesaj TEXT
 );
+
+CREATE TABLE IF NOT EXISTS yorumcular(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT,
+    post_id TEXT,
+    kaynak_sayfa TEXT,
+    yorum_metni TEXT,
+    ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(username, post_id)
+);
+CREATE INDEX IF NOT EXISTS idx_yorumcular_user ON yorumcular(username);
 """
 
 
@@ -319,6 +370,31 @@ YENI_KULLANICI_KOLONLARI: dict[str, str] = {
     "kriter_skor": "REAL",
     "kriter_neden": "TEXT",
     "kriter_sorgu": "TEXT",
+    "pass1_ts": "TIMESTAMP",
+    "pass2_ts": "TIMESTAMP",
+    "pass3_ts": "TIMESTAMP",
+    "sinyal_json": "TEXT",
+    "celiski_skoru": "REAL",
+    "celiski_notu": "TEXT",
+    "bot_skoru": "REAL",
+    "bot_alt_sinyaller": "TEXT",
+    "uzman_onay": "INTEGER DEFAULT 0",
+    "post_gorsel_vlm": "TEXT",
+    "konum_v2_json": "TEXT",
+    "ulke": "TEXT",
+    "semt": "TEXT",
+    "konum_guven": "REAL",
+    "anlati_json": "TEXT",
+    "manuel_etiket": "TEXT",
+    "manuel_hesap_tipi": "TEXT",
+    "manuel_not": "TEXT",
+    "manuel_ts": "TIMESTAMP",
+}
+
+YENI_LIKER_KOLONLARI: dict[str, str] = {
+    "co_occurrence": "INTEGER DEFAULT 1",
+    "kaynak_tip": "TEXT DEFAULT 'liker'",
+    "sinyal_gucu": "REAL DEFAULT 1.0",
 }
 
 
@@ -334,6 +410,23 @@ def kur() -> None:
         for kolon, tip in YENI_KULLANICI_KOLONLARI.items():
             if kolon not in mevcut:
                 conn.execute(f"ALTER TABLE kullanicilar ADD COLUMN {kolon} {tip}")
+
+        mevcut_liker = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(likerler)").fetchall()
+        }
+        for kolon, tip in YENI_LIKER_KOLONLARI.items():
+            if kolon not in mevcut_liker:
+                conn.execute(f"ALTER TABLE likerler ADD COLUMN {kolon} {tip}")
+
+        hedef_kolonlar = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(hedef_sayfalar)").fetchall()
+        }
+        if "gunluk_liker_limit" not in hedef_kolonlar:
+            conn.execute(
+                "ALTER TABLE hedef_sayfalar ADD COLUMN gunluk_liker_limit INTEGER DEFAULT 0"
+            )
     log_yaz("INFO", "db", "Veritabanı şeması hazır.")
 
 
@@ -358,22 +451,45 @@ def _json(deger: Any) -> str:
 # ------------------------------ Hedef sayfalar ------------------------------
 
 
-def hedef_ekle(username: str, post_sayisi: int = 5) -> None:
-    """Hedef sayfa ekler veya günceller."""
+def hedef_ekle(
+    username: str,
+    post_sayisi: int = 5,
+    gunluk_liker_limit: int = 0,
+) -> None:
+    """Hedef sayfa ekler veya günceller. `gunluk_liker_limit=0` varsayılan limiti kullanır."""
 
-    kayitlar = [(_temiz_username(username), max(1, int(post_sayisi)))]
+    kayitlar = [
+        (
+            _temiz_username(username),
+            max(1, int(post_sayisi)),
+            max(0, int(gunluk_liker_limit or 0)),
+        )
+    ]
     with _islem() as conn:
         conn.executemany(
             """
-            INSERT INTO hedef_sayfalar(username, post_sayisi, aktif)
-            VALUES (?, ?, 1)
+            INSERT INTO hedef_sayfalar(username, post_sayisi, gunluk_liker_limit, aktif)
+            VALUES (?, ?, ?, 1)
             ON CONFLICT(username) DO UPDATE SET
                 post_sayisi=excluded.post_sayisi,
+                gunluk_liker_limit=excluded.gunluk_liker_limit,
                 aktif=1
             """,
             kayitlar,
         )
     log_yaz("INFO", "hedef", f"Hedef sayfa eklendi: {kayitlar[0][0]}")
+
+
+def hedef_gunluk_limit_ayarla(username: str, limit: int) -> None:
+    """Hedef sayfanın günlük liker limitini günceller (0 = varsayılan)."""
+
+    temiz = _temiz_username(username)
+    with _islem() as conn:
+        conn.execute(
+            "UPDATE hedef_sayfalar SET gunluk_liker_limit=? WHERE username=?",
+            (max(0, int(limit or 0)), temiz),
+        )
+    log_yaz("INFO", "hedef", f"{temiz}: günlük liker limiti {int(limit or 0)} olarak ayarlandı.")
 
 
 def hedef_listele(aktif: bool | None = None) -> list[dict[str, Any]]:
@@ -440,15 +556,31 @@ def liker_sayisi() -> int:
         return int(conn.execute("SELECT COUNT(*) FROM likerler").fetchone()[0])
 
 
-def liker_gunluk_sayisi() -> int:
-    """Bugün toplanan liker sayısını döner (UTC)."""
+def liker_gunluk_sayisi(sayfa: str | None = None) -> int:
+    """Bugün toplanan liker sayısını döner (UTC). `sayfa` verilirse sadece o kaynak sayfa."""
+
+    sql = "SELECT COUNT(*) FROM likerler WHERE date(cekilme_ts)=date('now')"
+    params: list[Any] = []
+    if sayfa:
+        sql += " AND kaynak_sayfa=?"
+        params.append(_temiz_username(sayfa))
+    with _islem() as conn:
+        return int(conn.execute(sql, params).fetchone()[0])
+
+
+def liker_gunluk_sayilari() -> dict[str, int]:
+    """Bugün kaynak sayfa bazında toplanan liker sayılarını döner (UTC)."""
 
     with _islem() as conn:
-        return int(
-            conn.execute(
-                "SELECT COUNT(*) FROM likerler WHERE date(cekilme_ts)=date('now')"
-            ).fetchone()[0]
-        )
+        rows = conn.execute(
+            """
+            SELECT kaynak_sayfa, COUNT(*) AS sayi
+            FROM likerler
+            WHERE date(cekilme_ts)=date('now')
+            GROUP BY kaynak_sayfa
+            """
+        ).fetchall()
+    return {str(row["kaynak_sayfa"]): int(row["sayi"]) for row in rows}
 
 
 def siniflandirilmamis_likerler(limit: int | None = None) -> list[str]:
@@ -899,3 +1031,159 @@ def db_yolu() -> Path:
     """Veritabanı yolunu döner."""
 
     return DB_PATH
+
+
+# ------------------------------ v2 Zeka Katmanı Yardımcıları ------------------------------
+
+
+def yorumcu_ekle_toplu(kayitlar: list[tuple[str, str, str, str]]) -> int:
+    """`(username, post_id, kaynak_sayfa, yorum_metni)` kayıtlarını tekrara kapalı ekler."""
+
+    temiz = [
+        (_temiz_username(u), str(pid), _temiz_username(sayfa), (yorum or "")[:500])
+        for u, pid, sayfa, yorum in kayitlar
+        if _temiz_username(u) and pid
+    ]
+    if not temiz:
+        return 0
+    with _islem() as conn:
+        onceki = conn.total_changes
+        conn.executemany(
+            """
+            INSERT OR IGNORE INTO yorumcular(username, post_id, kaynak_sayfa, yorum_metni)
+            VALUES (?, ?, ?, ?)
+            """,
+            temiz,
+        )
+        return conn.total_changes - onceki
+
+
+def liker_co_occurrence_guncelle() -> int:
+    """`likerler` ve `yorumcular` üzerinden co_occurrence, kaynak_tip ve sinyal_gucu hesaplar."""
+
+    with _islem() as conn:
+        conn.execute(
+            """
+            UPDATE likerler
+            SET co_occurrence = (
+                SELECT COUNT(DISTINCT l2.kaynak_post)
+                FROM likerler l2
+                WHERE l2.username = likerler.username
+            )
+            """
+        )
+        yorumcular_set = {
+            row["username"]
+            for row in conn.execute("SELECT DISTINCT username FROM yorumcular").fetchall()
+        }
+        liker_rows = conn.execute("SELECT DISTINCT username, co_occurrence FROM likerler").fetchall()
+        guncellemeler = []
+        for row in liker_rows:
+            uname = row["username"]
+            co = int(row["co_occurrence"] or 1)
+            carpan = 1.6 if co >= 3 else (1.3 if co == 2 else 1.0)
+            hem_yorumcu = uname in yorumcular_set
+            kaynak_tip = "her_ikisi" if hem_yorumcu else "liker"
+            sinyal_gucu = round(carpan * (1.35 if hem_yorumcu else 1.0), 3)
+            guncellemeler.append((kaynak_tip, sinyal_gucu, uname))
+        if guncellemeler:
+            conn.executemany(
+                "UPDATE likerler SET kaynak_tip=?, sinyal_gucu=? WHERE username=?",
+                guncellemeler,
+            )
+        return len(guncellemeler)
+
+
+def liker_gunluk_benzersiz_sayisi(sayfa: str | None = None) -> int:
+    """Bugün toplanan benzersiz liker kullanıcı sayısını döner (v2 rate-limit düzeltmesi)."""
+
+    with _islem() as conn:
+        if sayfa:
+            return int(
+                conn.execute(
+                    "SELECT COUNT(DISTINCT username) FROM likerler WHERE date(cekilme_ts)=date('now') AND kaynak_sayfa=?",
+                    (_temiz_username(sayfa),),
+                ).fetchone()[0]
+            )
+        return int(
+            conn.execute(
+                "SELECT COUNT(DISTINCT username) FROM likerler WHERE date(cekilme_ts)=date('now')"
+            ).fetchone()[0]
+        )
+
+
+def liker_oncelikli_listele(limit: int = 200) -> list[dict[str, Any]]:
+    """Co-occurrence ve sinyal gücüne göre sıralı liker özetini döner."""
+
+    with _islem() as conn:
+        return _liste(
+            conn.execute(
+                """
+                SELECT
+                    username,
+                    MAX(co_occurrence) AS co_occurrence,
+                    MAX(kaynak_tip) AS kaynak_tip,
+                    MAX(sinyal_gucu) AS sinyal_gucu,
+                    MAX(cekilme_ts) AS son_ts
+                FROM likerler
+                GROUP BY username
+                ORDER BY sinyal_gucu DESC, co_occurrence DESC, son_ts DESC
+                LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+        )
+
+
+def inceleme_kuyrugu_listele() -> list[dict[str, Any]]:
+    """Belirsiz veya çelişkili profilleri manuel inceleme kuyruğu için döner."""
+
+    with _islem() as conn:
+        return _liste(
+            conn.execute(
+                """
+                SELECT * FROM kullanicilar
+                WHERE (manuel_ts IS NULL OR manuel_ts = '')
+                  AND (
+                    COALESCE(celiski_skoru, 0) > 0.30
+                    OR vlm_cinsiyet = 'belirsiz'
+                    OR hesap_tipi = 'belirsiz'
+                    OR (vlm_ts IS NOT NULL AND COALESCE(vlm_cinsiyet_guven, 0) < 0.60)
+                  )
+                ORDER BY COALESCE(celiski_skoru, 0) DESC, vlm_ts DESC
+                """
+            ).fetchall()
+        )
+
+
+def ground_truth_kaydet(
+    username: str,
+    etiket: str,
+    hesap_tipi: str,
+    not_metni: str = "",
+) -> None:
+    """Manuel inceleme kuyruğundan gelen ground truth etiketini kaydeder."""
+
+    kullanici_upsert(
+        {
+            "username": _temiz_username(username),
+            "manuel_etiket": etiket,
+            "manuel_hesap_tipi": hesap_tipi,
+            "manuel_not": not_metni,
+            "manuel_ts": utc_simdi(),
+            "uzman_onay": 1,
+            "vlm_cinsiyet": etiket if etiket in ("kadin", "erkek", "belirsiz") else None,
+            "hesap_tipi": hesap_tipi,
+        }
+    )
+
+
+def ground_truth_listele() -> list[dict[str, Any]]:
+    """Elle etiketlenmiş ground truth profilleri döner."""
+
+    with _islem() as conn:
+        return _liste(
+            conn.execute(
+                "SELECT * FROM kullanicilar WHERE manuel_ts IS NOT NULL AND manuel_ts != '' ORDER BY manuel_ts DESC"
+            ).fetchall()
+        )

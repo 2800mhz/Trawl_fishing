@@ -11,7 +11,7 @@ import streamlit as st
 
 import db
 from config import GUNLUK_TOKEN_LIMIT, KADIN_ESIK, KVKK_UYARISI, TAKIP_LISTE_GUVEN_ESIK
-from modules import ui, vlm_analyzer
+from modules import classifier_v2, quality, ui, vlm_analyzer
 
 ui.tema_uygula()
 st.title("Sınıflandırma")
@@ -45,6 +45,11 @@ def _tablo_satirlari(kullanicilar: list[dict[str, Any]]) -> list[dict[str, Any]]
                 "yaş": k.get("vlm_yas_araligi"),
                 "şehir": k.get("sehir") or "-",
                 "ilişki": k.get("iliski_durumu") or "belirsiz",
+                "bot": round(float(k.get("bot_skoru") or 0), 2),
+                "çelişki": round(float(k.get("celiski_skoru") or 0), 2),
+                "pass": (
+                    "P3" if k.get("pass3_ts") else ("P2" if k.get("pass2_ts") else ("P1" if k.get("pass1_ts") else "-"))
+                ),
                 "gerekçe": (k.get("siniflandirma_gerekcesi") or k.get("vlm_kisisel_not") or "")[:90],
                 "gizli": bool(k.get("is_private")),
                 "durum": k.get("follow_status") or "yok",
@@ -69,7 +74,49 @@ st.caption(f"Model: `{model}`. Günlük limit: {GUNLUK_TOKEN_LIMIT:,} input toke
 if bugun >= GUNLUK_TOKEN_LIMIT:
     st.warning("Bütçe doldu. Sınıflandırma pipeline'ı durur.")
 
-if st.button("Sınıflandırmayı başlat", type="primary", disabled=not kuyruk or bugun >= GUNLUK_TOKEN_LIMIT):
+v2_mod = st.radio(
+    "v2 Kalite Modu",
+    ["dengeli", "hizli", "derin"],
+    horizontal=True,
+    format_func=lambda m: {
+        "hizli": "Hızlı (Pass 1)",
+        "dengeli": "Dengeli (Pass 1 + belirsizlere Pass 2)",
+        "derin": "Derin (Pass 1 + 2 + çelişkililere Pass 3 Uzman)",
+    }[m],
+)
+if kuyruk:
+    tahmin = classifier_v2.butce_tahmini(len(kuyruk), mod=v2_mod)
+    st.info(
+        f"Bütçe tahmini ({tahmin['mod']}): ~**{tahmin['tahmini_token']:,} token** "
+        f"(günlük bütçenin ~**%{tahmin['gunluk_yuzde']}**'i).".replace(",", ".")
+    )
+
+btn_c1, btn_c2 = st.columns(2)
+if btn_c1.button("v2 Çok Geçişli Sınıflandırmayı Başlat", type="primary", disabled=not kuyruk or bugun >= GUNLUK_TOKEN_LIMIT):
+    toplam = len(kuyruk)
+    baslangic = time.time()
+    durum = st.status("v2 Çok Geçişli Sınıflandırma çalışıyor...", expanded=True)
+    ilerleme_kutusu = st.empty()
+    try:
+        import ig_client
+        client = ig_client.session_yukle()
+    except Exception:
+        client = None
+
+    def _v2_cb(tamamlanan: int, tum: int, uname: str, err: str | None = None) -> None:
+        gecen = time.time() - baslangic
+        tahmini_sure = (gecen / tamamlanan) * (tum - tamamlanan) if tamamlanan else 0
+        ilerleme_kutusu.markdown(
+            f"**{tamamlanan}/{tum}** · Son: `{uname}` · Tahmini kalan: **{tahmini_sure:.0f}sn**"
+            + (f"\n\nSon hata: `{err}`" if err else "")
+        )
+        durum.update(label=f"v2 Sınıflandırma {tamamlanan}/{tum}")
+
+    classifier_v2.toplu_siniflandir_v2(kuyruk, mod=v2_mod, model=model, ilerleme_cb=_v2_cb, client=client)
+    durum.update(label="v2 Sınıflandırma tamamlandı.", state="complete")
+    st.rerun()
+
+if btn_c2.button("Tek Geçiş (v1) Başlat", disabled=not kuyruk or bugun >= GUNLUK_TOKEN_LIMIT):
     toplam = len(kuyruk)
     baslangic = time.time()
     durum = st.status("Sınıflandırma çalışıyor...", expanded=True)
@@ -121,7 +168,7 @@ st.subheader("Sonuç tablosu")
 tum_kullanicilar = db.kullanici_listele()
 siniflandirilanlar = [k for k in tum_kullanicilar if k.get("vlm_ts")]
 
-filtre_col1, filtre_col2, filtre_col3, filtre_col4 = st.columns(4)
+filtre_col1, filtre_col2, filtre_col3, filtre_col4, filtre_col5 = st.columns(5)
 hesap_secim = filtre_col1.multiselect(
     "Hesap tipi",
     ["gercek_kisi", "isletme_marka", "tema_sayfasi", "bot_supheli", "belirsiz"],
@@ -130,6 +177,7 @@ hesap_secim = filtre_col1.multiselect(
 cinsiyet_secim = filtre_col2.multiselect("Cinsiyet", ["kadin", "erkek", "belirsiz"], default=[])
 guven_esik = filtre_col3.slider("Min. Güven", 0.0, 1.0, 0.0, 0.05)
 gizli_toggle = filtre_col4.toggle("Gizli hesapları göster", value=True)
+sadece_celiskili = filtre_col5.toggle("Sadece çelişkili (>0.30)", value=False)
 
 filtreli = []
 for k in siniflandirilanlar:
@@ -140,6 +188,8 @@ for k in siniflandirilanlar:
     if float(k.get("vlm_cinsiyet_guven") or 0) < guven_esik:
         continue
     if not gizli_toggle and k.get("is_private"):
+        continue
+    if sadece_celiskili and float(k.get("celiski_skoru") or 0) <= 0.30:
         continue
     filtreli.append(k)
 

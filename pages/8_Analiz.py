@@ -13,7 +13,7 @@ import streamlit as st
 
 import db
 from config import KVKK_UYARISI
-from modules import analyzer, ui
+from modules import analyzer, quality, ui
 
 ui.tema_uygula()
 st.title("Analiz")
@@ -144,4 +144,16 @@ else:
     st.info("İndirilecek kullanıcı yok.")
 
 st.caption(f"Toplam kullanıcı: {len(kullanicilar)} · Sınıflandırılan: {len(siniflandirilanlar)} · Bugün token: {db.bugun_token_toplam()}")
+
+st.divider()
+st.subheader("v2 Sinyal Sağlığı & Kalite Paneli")
+saglik = quality.sinyal_saglik_ozeti()
+s1, s2, s3, s4, s5 = st.columns(5)
+s1.metric("Pass 1", saglik["pass1"])
+s2.metric("Pass 2", saglik["pass2"])
+s3.metric("Pass 3 Uzman", saglik["pass3"])
+s4.metric("Çelişkili", f"{saglik['celiskili_sayisi']} (%{saglik['celiski_orani']*100:.1f})")
+s5.metric("Ground Truth", saglik["ground_truth_sayisi"])
+st.caption(f"Bot Şüphesi: {saglik['bot_sayisi']} · İnceleme Kuyruğu: {saglik['inceleme_kuyrugu']}")
+
 st.warning(KVKK_UYARISI)

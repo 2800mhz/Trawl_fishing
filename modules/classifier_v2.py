@@ -1,0 +1,395 @@
+"""3 geçişli (Pass 1/2/3) çoklu-sinyal sınıflandırma ve cross-modal füzyon motoru (v2)."""
+
+from __future__ import annotations
+
+import json
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any
+
+import db
+from config import FAL_MODEL_KALITE, FAL_PARALEL_WORKER, GUNLUK_TOKEN_LIMIT
+from modules import bio_intel, bio_parser, interpreter, location_engine, quality, vlm_analyzer
+
+PASS2_SYSTEM_PROMPT = """Sen bir OSINT analistisin. Sana profil fotoğrafı + bio + kullanıcının son paylaşım görselleri ve caption'ları verilecek. ÇOK KATMANLI analiz yap.
+
+Her sinyali AYRI değerlendir, sonra sentezle:
+- PP'deki kişi/nesne nedir?
+- Postlardaki kişi/stil/mekan PP ile tutarlı mı?
+- Postlardaki mekanlar neresi? (landmark, tabela, doğa, şehir ipucu)
+- Cinsiyet ve hesap tipi sinyalleri tutarlı mı? Çelişki var mı?
+
+Sadece geçerli JSON döndür:
+{
+  "hesap_tipi": "gercek_kisi | isletme_marka | tema_sayfasi | bot_supheli | belirsiz",
+  "cinsiyet": "kadin | erkek | belirsiz",
+  "cinsiyet_guven": 0.0,
+  "postlar_cinsiyet": "kadin | erkek | belirsiz",
+  "postlar_guven": 0.0,
+  "yas_araligi": "18-24 | 25-30 | 31-40 | 40+ | belirsiz",
+  "yas_guven": 0.0,
+  "konum": {
+    "sehir": "sehir_adi veya belirsiz",
+    "semt": "semt veya belirsiz",
+    "guven": 0.0,
+    "kaynaklar": ["post_gorsel", "caption"]
+  },
+  "ilgi_alanlari": ["..."],
+  "mekan_tipleri": ["..."],
+  "marka_ipuclari": ["..."],
+  "stok_foto_suphesi": false,
+  "celiski_notu": "...",
+  "kisisel_not": "..."
+}"""
+
+PASS3_SYSTEM_PROMPT = """Sen deneyimli bir OSINT dedektifisin. Sana çelişkili veya belirsiz bir profil için TÜM sinyaller verilecek:
+bio, PP çıkarımları, post görselleri çıkarımları, hashtag analizi, network özeti, aktif saatler, dil ve 7 katmanlı konum çıktısı.
+
+Kurallar:
+- Her sinyalin güvenilirliğini ayrı değerlendir.
+- Çelişkiyi çöz: hangi sinyal daha ağır basar ve neden?
+- Gözlem ile çıkarımı AYIR.
+- Gelir/siyaset/din/sağlık/suç tahmini YAPMA.
+- Emin değilsen "belirsiz" de, zorlama.
+
+Sadece geçerli JSON döndür:
+{
+  "hesap_tipi": "gercek_kisi | isletme_marka | tema_sayfasi | bot_supheli | belirsiz",
+  "cinsiyet": "kadin | erkek | belirsiz",
+  "cinsiyet_guven": 0.0,
+  "yas_araligi": "18-24 | 25-30 | 31-40 | 40+ | belirsiz",
+  "yas_guven": 0.0,
+  "cozulen_celiski": "...",
+  "gerekce": "...",
+  "kisisel_not": "..."
+}"""
+
+
+def butce_tahmini(kullanici_sayisi: int, mod: str = "dengeli") -> dict[str, Any]:
+    """Seçilen kalite moduna göre tahmini token ve günlük bütçe yüzdesini döner."""
+
+    n = max(0, int(kullanici_sayisi))
+    if mod == "hizli":
+        birim = 1500
+    elif mod == "derin":
+        birim = 5000
+    else:
+        birim = 3500
+    toplam = n * birim
+    yuzde = round((toplam / max(1, GUNLUK_TOKEN_LIMIT)) * 100, 1)
+    return {"mod": mod, "kullanici": n, "tahmini_token": toplam, "gunluk_yuzde": yuzde}
+
+
+def _sinyaller_topla(kullanici: dict[str, Any], post_cinsiyet: str = "belirsiz", post_guven: float = 0.0) -> dict[str, dict[str, Any]]:
+    isim_sig = bio_parser.isim_sinyali(kullanici.get("full_name"), kullanici.get("username"))
+    pp_cinsiyet = kullanici.get("vlm_cinsiyet") or "belirsiz"
+    pp_guven = float(kullanici.get("vlm_cinsiyet_guven") or 0.0)
+
+    # Network cinsiyet oranı (lokal DB'de sınıflandırılmış takiplerden)
+    net_cins = "belirsiz"
+    net_guven = 0.0
+    following = db.network_listele(kullanici["username"], "following")
+    c_sayac = {"kadin": 0, "erkek": 0}
+    for n in following[:50]:
+        u = db.kullanici_al(n.get("follows_username") or "")
+        if u and u.get("vlm_cinsiyet") in c_sayac:
+            c_sayac[u["vlm_cinsiyet"]] += 1
+    toplam_net = c_sayac["kadin"] + c_sayac["erkek"]
+    if toplam_net >= 5:
+        if c_sayac["kadin"] / toplam_net >= 0.70:
+            net_cins, net_guven = "kadin", 0.60
+        elif c_sayac["erkek"] / toplam_net >= 0.70:
+            net_cins, net_guven = "erkek", 0.60
+
+    return {
+        "isim": {"cinsiyet": isim_sig["isim_cinsiyet"], "guven": 0.90 if isim_sig["isim_cinsiyet"] != "belirsiz" else 0.0},
+        "pp": {"cinsiyet": pp_cinsiyet, "guven": pp_guven},
+        "bio": {"cinsiyet": "belirsiz", "guven": 0.50 if (kullanici.get("bio") or "").strip() else 0.0},
+        "postlar": {"cinsiyet": post_cinsiyet, "guven": post_guven},
+        "network": {"cinsiyet": net_cins, "guven": net_guven},
+    }
+
+
+def pass1_analiz(client: Any | None, username: str, model: str | None = None) -> dict[str, Any]:
+    """PASS 1: Önce bot skoru kontrolü (>=0.6 ise VLM harcamadan dur), değilse hızlı ön sınıflandırma."""
+
+    temiz_user = vlm_analyzer._temiz_username(username)
+    kullanici = vlm_analyzer._kullanici_meta_al(client, temiz_user)
+    postlar = db.tum_postlar(temiz_user, limit=20)
+
+    # Kural 4: Bot skoru >= 0.6 ise VLM'e para harcama, bot etiketle
+    bot_bilgi = quality.bot_skoru_hesapla(kullanici, postlar=postlar)
+    if bot_bilgi["bot_skoru"] >= 0.60:
+        now = db.utc_simdi()
+        db.kullanici_upsert(
+            {
+                "username": temiz_user,
+                "hesap_tipi": "bot_supheli",
+                "gerceklik_skoru": round(1.0 - bot_bilgi["bot_skoru"], 3),
+                "vlm_cinsiyet": "belirsiz",
+                "vlm_cinsiyet_guven": 0.0,
+                "bot_skoru": bot_bilgi["bot_skoru"],
+                "bot_alt_sinyaller": json.dumps(bot_bilgi, ensure_ascii=False),
+                "siniflandirma_gerekcesi": "Ön eleme bot tespiti: " + "; ".join(bot_bilgi["nedenler"]),
+                "pass1_ts": now,
+                "vlm_ts": now,
+            }
+        )
+        location_engine.analiz_et(temiz_user, kaydet=True)
+        return {"username": temiz_user, "pass": 1, "erken_bot_cikis": True, **bot_bilgi}
+
+    sonuc = vlm_analyzer.temel_analiz(client, temiz_user, model=model, force=False)
+    guncel_k = db.kullanici_al(temiz_user) or kullanici
+    bot_bilgi = quality.bot_skoru_hesapla(guncel_k, postlar=postlar, pp_tipi=guncel_k.get("pp_tipi"))
+    sinyaller = _sinyaller_topla(guncel_k)
+    celiski = quality.celiski_matrisi_hesapla(sinyaller)
+
+    guncelleme: dict[str, Any] = {
+        "username": temiz_user,
+        "pass1_ts": db.utc_simdi(),
+        "sinyal_json": json.dumps(sinyaller, ensure_ascii=False),
+        "celiski_skoru": celiski["celiski_skoru"],
+        "celiski_notu": celiski["celiski_notu"],
+        "bot_skoru": bot_bilgi["bot_skoru"],
+        "bot_alt_sinyaller": json.dumps(bot_bilgi, ensure_ascii=False),
+    }
+    if celiski["celiski_var"]:
+        guncelleme["vlm_cinsiyet"] = "belirsiz"
+        guncelleme["vlm_cinsiyet_guven"] = round(min(float(guncel_k.get("vlm_cinsiyet_guven") or 0), 0.45), 3)
+    db.kullanici_upsert(guncelleme)
+    location_engine.analiz_et(temiz_user, kaydet=True)
+    return {
+        "username": temiz_user,
+        "pass": 1,
+        "cinsiyet": guncelleme.get("vlm_cinsiyet") or sonuc.get("cinsiyet"),
+        "guven": guncelleme.get("vlm_cinsiyet_guven") or sonuc.get("cinsiyet_guven"),
+        "hesap_tipi": sonuc.get("hesap_tipi"),
+        "celiski_skoru": celiski["celiski_skoru"],
+        "bot_skoru": bot_bilgi["bot_skoru"],
+    }
+
+
+def pass2_analiz(client: Any | None, username: str, model: str | None = None) -> dict[str, Any]:
+    """PASS 2: PP + bio + ilk 3 post görseli ve caption ile derin sınıflandırma + çelişki matrisi."""
+
+    temiz_user = vlm_analyzer._temiz_username(username)
+    kullanici = db.kullanici_al(temiz_user) or vlm_analyzer._kullanici_meta_al(client, temiz_user)
+    postlar = db.son_postlar(temiz_user, 3)
+
+    # Eğer post yoksa ve açık hesapsa hafif fallback
+    if not postlar and client is not None and not kullanici.get("is_private"):
+        try:
+            uid = client.user_id_from_username(temiz_user)
+            medias = client.user_medias(uid, amount=3)
+            postlar = [
+                {
+                    "image_url": str(getattr(m, "thumbnail_url", "") or getattr(m, "image_url", "") or ""),
+                    "caption": getattr(m, "caption_text", "") or getattr(m, "caption", "") or "",
+                }
+                for m in medias
+            ]
+        except Exception:
+            postlar = []
+
+    image_urls: list[str] = []
+    if kullanici.get("pp_url"):
+        pp_res = vlm_analyzer._pp_indir(kullanici["pp_url"], kullanici.get("pp_hash"))
+        if pp_res:
+            try:
+                image_urls.append(vlm_analyzer._data_uri(pp_res[0], size=(512, 512)))
+            except Exception:
+                pass
+    for p in postlar[:3]:
+        if p.get("image_url"):
+            p_path = vlm_analyzer._post_indir(p["image_url"])
+            if p_path:
+                try:
+                    image_urls.append(vlm_analyzer._data_uri(p_path, size=(512, 512)))
+                except Exception:
+                    pass
+
+    captions_str = "\n".join(f"{i}. {(p.get('caption') or '')[:350]}" for i, p in enumerate(postlar[:3], 1)) or "Post/caption yok."
+    persona = vlm_analyzer.persona_ayari_al()
+    user_prompt = (
+        f"Aktif Persona Kriteri: {persona['prompt']}\n"
+        f"Kullanıcı: {temiz_user} | İsim: {kullanici.get('full_name') or '-'}\n"
+        f"Bio: {kullanici.get('bio') or '-'}\n"
+        f"Son 3 Post Caption:\n{captions_str}"
+    )
+
+    secili_model = model or vlm_analyzer._model_al()
+    tahmini = vlm_analyzer._token_tahmin(f"{PASS2_SYSTEM_PROMPT}\n{user_prompt}", len(image_urls))
+    vlm_analyzer._butce_kontrol(tahmini)
+
+    res = vlm_analyzer._fal_cagri_hesapli(
+        secili_model,
+        PASS2_SYSTEM_PROMPT,
+        user_prompt,
+        image_urls,
+        max_tokens=900,
+        username=temiz_user,
+        islem_tipi="pass2",
+    )
+    ham = vlm_analyzer._output_al(res)
+    veri = vlm_analyzer._json_cikar(ham)
+
+    post_cins = str(veri.get("postlar_cinsiyet") or "belirsiz")
+    post_guv = float(veri.get("postlar_guven") or 0.0)
+    sinyaller = _sinyaller_topla(kullanici, post_cinsiyet=post_cins, post_guven=post_guv)
+    celiski = quality.celiski_matrisi_hesapla(sinyaller)
+    bot_bilgi = quality.bot_skoru_hesapla(
+        kullanici,
+        postlar=postlar,
+        pp_tipi=kullanici.get("pp_tipi"),
+        stok_foto_ipucu=bool(veri.get("stok_foto_suphesi")),
+    )
+
+    final_cins = str(veri.get("cinsiyet") or "belirsiz")
+    final_guv = float(veri.get("cinsiyet_guven") or 0.0)
+    if celiski["celiski_var"]:
+        final_cins = "belirsiz"
+        final_guv = min(final_guv, 0.45)
+
+    db.kullanici_upsert(
+        {
+            "username": temiz_user,
+            "hesap_tipi": veri.get("hesap_tipi") or kullanici.get("hesap_tipi") or "belirsiz",
+            "vlm_cinsiyet": final_cins,
+            "vlm_cinsiyet_guven": round(final_guv, 3),
+            "vlm_yas_araligi": veri.get("yas_araligi") or kullanici.get("vlm_yas_araligi") or "belirsiz",
+            "vlm_yas_guven": round(float(veri.get("yas_guven") or 0.0), 3),
+            "vlm_kisisel_not": veri.get("kisisel_not") or kullanici.get("vlm_kisisel_not") or "",
+            "post_gorsel_vlm": json.dumps(veri, ensure_ascii=False),
+            "sinyal_json": json.dumps(sinyaller, ensure_ascii=False),
+            "celiski_skoru": celiski["celiski_skoru"],
+            "celiski_notu": celiski["celiski_notu"] or str(veri.get("celiski_notu") or ""),
+            "bot_skoru": bot_bilgi["bot_skoru"],
+            "bot_alt_sinyaller": json.dumps(bot_bilgi, ensure_ascii=False),
+            "pass2_ts": db.utc_simdi(),
+        }
+    )
+    location_engine.analiz_et(temiz_user, kaydet=True)
+    interpreter.anlati_uret(temiz_user, kaydet=True)
+    return {"username": temiz_user, "pass": 2, "cinsiyet": final_cins, "guven": final_guv, **celiski}
+
+
+def pass3_uzman_analiz(client: Any | None, username: str, model: str | None = None) -> dict[str, Any]:
+    """PASS 3: Çelişkili/kritik profiller için TÜM sinyalleri sentezleyen uzman dedektif pass'i."""
+
+    temiz_user = vlm_analyzer._temiz_username(username)
+    kullanici = db.kullanici_al(temiz_user) or vlm_analyzer._kullanici_meta_al(client, temiz_user)
+    konum = location_engine.analiz_et(temiz_user, kaydet=True)
+
+    tum_sinyaller = {
+        "username": temiz_user,
+        "full_name": kullanici.get("full_name"),
+        "bio": kullanici.get("bio"),
+        "hesap_metrikleri": {
+            "takipci": kullanici.get("follower_count"),
+            "takip": kullanici.get("following_count"),
+            "gizli": bool(kullanici.get("is_private")),
+            "isletme": bool(kullanici.get("is_business")),
+        },
+        "sinyaller": json.loads(kullanici.get("sinyal_json") or "{}"),
+        "celiski_notu": kullanici.get("celiski_notu"),
+        "bot_skoru": kullanici.get("bot_skoru"),
+        "post_gorsel_vlm": json.loads(kullanici.get("post_gorsel_vlm") or "{}"),
+        "konum_7_katman": konum,
+        "top_hashtagler": json.loads(kullanici.get("top_hashtagler") or "[]"),
+        "dil_orani": json.loads(kullanici.get("dil_orani") or "{}"),
+    }
+
+    secili_model = model or FAL_MODEL_KALITE
+    user_prompt = f"Çelişkili profilin tüm sinyalleri:\n{json.dumps(tum_sinyaller, ensure_ascii=False, indent=2)[:6500]}"
+    tahmini = vlm_analyzer._token_tahmin(f"{PASS3_SYSTEM_PROMPT}\n{user_prompt}", 0)
+    vlm_analyzer._butce_kontrol(tahmini)
+
+    res = vlm_analyzer._fal_cagri_hesapli(
+        secili_model,
+        PASS3_SYSTEM_PROMPT,
+        user_prompt,
+        [],
+        max_tokens=700,
+        username=temiz_user,
+        islem_tipi="pass3",
+    )
+    veri = vlm_analyzer._json_cikar(vlm_analyzer._output_al(res))
+    db.kullanici_upsert(
+        {
+            "username": temiz_user,
+            "hesap_tipi": veri.get("hesap_tipi") or kullanici.get("hesap_tipi") or "belirsiz",
+            "vlm_cinsiyet": veri.get("cinsiyet") or "belirsiz",
+            "vlm_cinsiyet_guven": round(float(veri.get("cinsiyet_guven") or 0.0), 3),
+            "vlm_yas_araligi": veri.get("yas_araligi") or kullanici.get("vlm_yas_araligi") or "belirsiz",
+            "vlm_yas_guven": round(float(veri.get("yas_guven") or 0.0), 3),
+            "siniflandirma_gerekcesi": veri.get("gerekce") or "",
+            "vlm_kisisel_not": veri.get("kisisel_not") or "",
+            "celiski_notu": veri.get("cozulen_celiski") or kullanici.get("celiski_notu") or "",
+            "uzman_onay": 1,
+            "pass3_ts": db.utc_simdi(),
+        }
+    )
+    interpreter.anlati_uret(temiz_user, kaydet=True)
+    return {"username": temiz_user, "pass": 3, "uzman_onay": 1, **veri}
+
+
+def toplu_siniflandir_v2(
+    username_listesi: list[str],
+    mod: str = "dengeli",
+    model: str | None = None,
+    ilerleme_cb=None,
+    client: Any | None = None,
+) -> list[dict[str, Any]]:
+    """Seçilen kalite moduna göre (`hizli` / `dengeli` / `derin`) 3 geçişli sınıflandırma çalıştırır."""
+
+    kullanicilar = list(dict.fromkeys(vlm_analyzer._temiz_username(u) for u in username_listesi if vlm_analyzer._temiz_username(u)))
+    if not kullanicilar:
+        return []
+
+    sonuclar: list[dict[str, Any]] = []
+    toplam = len(kullanicilar)
+    tamamlanan = 0
+
+    def _calistir(uname: str) -> dict[str, Any] | None:
+        r1 = pass1_analiz(client, uname, model=model)
+        if r1.get("erken_bot_cikis"):
+            return r1
+        if mod == "hizli":
+            return r1
+
+        guven = float(r1.get("guven") or 0.0)
+        hesap_tipi = r1.get("hesap_tipi") or "belirsiz"
+        celiski = float(r1.get("celiski_skoru") or 0.0)
+        if guven >= 0.85 and celiski <= 0.30 and hesap_tipi != "belirsiz":
+            return r1
+        if hesap_tipi in ("isletme_marka", "bot_supheli") and guven >= 0.80:
+            return r1
+
+        r2 = pass2_analiz(client, uname, model=model)
+        if mod == "dengeli":
+            return r2
+
+        if float(r2.get("celiski_skoru") or 0.0) > 0.30 or float(r2.get("guven") or 0.0) < 0.70:
+            return pass3_uzman_analiz(client, uname)
+        return r2
+
+    with ThreadPoolExecutor(max_workers=FAL_PARALEL_WORKER) as executor:
+        futures = {executor.submit(_calistir, u): u for u in kullanicilar}
+        for future in as_completed(futures):
+            uname = futures[future]
+            tamamlanan += 1
+            hata = None
+            try:
+                res = future.result()
+                if res:
+                    sonuclar.append(res)
+            except Exception as exc:
+                hata = vlm_analyzer._hata_metin(exc)
+                db.log_yaz("UYARI", "classifier_v2", f"{uname}: {hata}")
+            if ilerleme_cb:
+                ilerleme_cb(tamamlanan, toplam, uname, hata)
+            if db.bugun_token_toplam() >= GUNLUK_TOKEN_LIMIT:
+                for bekleyen in futures:
+                    bekleyen.cancel()
+                break
+
+    return sonuclar

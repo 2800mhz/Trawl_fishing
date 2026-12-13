@@ -10,12 +10,26 @@ from datetime import datetime, timezone
 from typing import Any
 
 import db
-from config import GUNLUK_LIKER_LIMIT, GUNLUK_TOKEN_LIMIT, PIPELINE_SLEEP
+from config import GUNLUK_TOKEN_LIMIT, PIPELINE_SLEEP
 from modules import analyzer, collector, discovery, vlm_analyzer
 
 
 def _simdi() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _tum_hedef_limitleri_doldu() -> bool:
+    """Aktif tüm hedef sayfalar kendi günlük liker limitine ulaştıysa True döner."""
+
+    hedefler = db.hedef_listele(aktif=True)
+    if not hedefler:
+        return False
+    sayilar = db.liker_gunluk_sayilari()
+    for hedef in hedefler:
+        limit = discovery.etkin_gunluk_limit(hedef.get("gunluk_liker_limit"))
+        if sayilar.get(hedef["username"], 0) < limit:
+            return False
+    return True
 
 
 class OtomatikPipeline:
@@ -136,10 +150,12 @@ class OtomatikPipeline:
                 if bugun_token >= GUNLUK_TOKEN_LIMIT:
                     self._emit("UYARI", f"Bütçe doldu: {bugun_token}/{GUNLUK_TOKEN_LIMIT}.")
                     break
-                if db.liker_gunluk_sayisi() >= GUNLUK_LIKER_LIMIT:
-                    self._emit("UYARI", f"Günlük liker limiti doldu: {GUNLUK_LIKER_LIMIT}.")
+                if _tum_hedef_limitleri_doldu():
+                    self._emit(
+                        "UYARI",
+                        "Tüm aktif hedef sayfaların günlük liker limiti doldu; pipeline durduruluyor.",
+                    )
                     break
-
                 aralik = random.uniform(*PIPELINE_SLEEP)
                 self._emit("INFO", f"Sonraki döngü {aralik:.0f}sn sonra. DUR ile durdurulabilir.")
                 self.stop_event.wait(aralik)
@@ -166,13 +182,22 @@ class OtomatikPipeline:
             if self.stop_event.is_set():
                 return ozet
             sayfa = hedef["username"]
-            self._emit("INFO", f"Discovery {i}/{len(hedefler)}: {sayfa}")
+            limit = discovery.etkin_gunluk_limit(hedef.get("gunluk_liker_limit"))
+            bugun_liker = db.liker_gunluk_sayisi(sayfa)
+            if bugun_liker >= limit:
+                self._emit(
+                    "INFO",
+                    f"{sayfa}: günlük liker limiti dolu ({bugun_liker}/{limit}); atlandı.",
+                )
+                continue
+            self._emit("INFO", f"Discovery {i}/{len(hedefler)}: {sayfa} (günlük limit: {limit})")
             try:
                 sonuc = discovery.sayfa_tara(
                     client,
                     sayfa,
                     int(hedef.get("post_sayisi") or 5),
                     ilerleme_callback=lambda i, total, mesaj, sayfa=sayfa: self._progress(f"{sayfa}: {mesaj}"),
+                    gunluk_limit=limit,
                 )
                 ozet["discovery"].append({"username": sayfa, **sonuc})  # type: ignore[union-attr]
                 self._emit(

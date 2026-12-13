@@ -7,8 +7,8 @@ import streamlit as st
 
 import db
 import ig_client
-from config import DISCOVERY_POST_SAYISI, KVKK_UYARISI
-from modules import discovery, pipeline, ui, vlm_analyzer
+from config import DISCOVERY_POST_SAYISI, GUNLUK_LIKER_LIMIT, KVKK_UYARISI
+from modules import discovery, discovery_v2, pipeline, ui, vlm_analyzer
 
 ui.tema_uygula()
 st.title("Tarama")
@@ -34,31 +34,53 @@ with hedef_tab:
     with st.form("hedef_ekle_formu"):
         username = st.text_input("Hedef meme sayfası username", placeholder="meme_sayfasi")
         post_sayisi = st.number_input("Post sayısı", min_value=1, max_value=50, value=DISCOVERY_POST_SAYISI, step=1)
+        gunluk_liker_limit = st.number_input(
+            "Bu sayfa için günlük liker limiti (0 = varsayılan)",
+            min_value=0,
+            max_value=100_000,
+            value=GUNLUK_LIKER_LIMIT,
+            step=10,
+            help="Sadece bu hedef sayfadan günlük toplanacak liker sayısını sınırlar.",
+        )
         ekle = st.form_submit_button("Hedef sayfa ekle")
 
     if ekle:
         if not username.strip():
             st.error("Kullanıcı adı zorunludur.")
         else:
-            db.hedef_ekle(username.strip().lstrip("@").lower(), int(post_sayisi))
+            db.hedef_ekle(
+                username.strip().lstrip("@").lower(),
+                int(post_sayisi),
+                int(gunluk_liker_limit),
+            )
             st.success("Hedef sayfa eklendi.")
             st.rerun()
 
     st.divider()
     st.subheader("Aktif hedef sayfalar")
     if hedefler:
-        hedef_df = pd.DataFrame(hedefler)[["username", "post_sayisi", "eklenme_ts", "son_tarama_ts", "aktif", "kaynak" if "kaynak" in hedefler[0] else "aktif"]]
-        hedef_df = hedef_df.loc[:, ~hedef_df.columns.duplicated()]
-        if "eklenme_ts" in hedef_df:
-            hedef_df["eklenme_ts"] = hedef_df["eklenme_ts"].apply(db.lokal_zaman)
-        if "son_tarama_ts" in hedef_df:
-            hedef_df["son_tarama_ts"] = hedef_df["son_tarama_ts"].apply(db.lokal_zaman)
-        st.dataframe(hedef_df, width="stretch")
+        gunluk_sayilar = db.liker_gunluk_sayilari()
+        hedef_df = pd.DataFrame(
+            [
+                {
+                    "username": h["username"],
+                    "post_sayisi": int(h.get("post_sayisi") or DISCOVERY_POST_SAYISI),
+                    "gunluk_liker_limit": int(h.get("gunluk_liker_limit") or 0),
+                    "bugun_liker": int(gunluk_sayilar.get(h["username"], 0)),
+                    "eklenme_ts": db.lokal_zaman(h.get("eklenme_ts")),
+                    "son_tarama_ts": db.lokal_zaman(h.get("son_tarama_ts")),
+                }
+                for h in hedefler
+            ]
+        )
+        st.dataframe(hedef_df, width="stretch", hide_index=True)
 
         hedef_secimi = st.selectbox("İşlem yapılacak hedef sayfa", [h["username"] for h in hedefler])
         secili_hedef = next((h for h in hedefler if h["username"] == hedef_secimi), hedefler[0])
+        secili_limit = discovery.etkin_gunluk_limit(secili_hedef.get("gunluk_liker_limit"))
         st.caption(
             f"**{hedef_secimi}** · post_sayisi={secili_hedef.get('post_sayisi', DISCOVERY_POST_SAYISI)} · "
+            f"günlük liker limiti={secili_limit} · bugün={gunluk_sayilar.get(hedef_secimi, 0)} · "
             f"son tarama={db.lokal_zaman(secili_hedef.get('son_tarama_ts')) or 'henüz yok'}"
         )
         sil_col, tani_col = st.columns(2)
@@ -73,6 +95,50 @@ with hedef_tab:
                 st.json(sayfa_teşhisi)
             except Exception as exc:
                 st.error(f"Sayfa teşhisi başarısız: {exc}")
+
+        st.divider()
+        st.subheader("Günlük liker limitleri")
+        st.caption(
+            "Her hedef sayfanın günlük liker limitini ayrı ayrı değiştirebilirsiniz. "
+            f"**0 = varsayılan ({GUNLUK_LIKER_LIMIT})**. Global varsayılan `config.py` içindeki "
+            "`GUNLUK_LIKER_LIMIT` ile değişir. Sayaçlar UTC gününe göre sıfırlanır."
+        )
+        limit_df = hedef_df[["username", "gunluk_liker_limit", "bugun_liker"]].copy()
+        limit_df["kalan"] = limit_df.apply(
+            lambda satir: max(
+                0,
+                discovery.etkin_gunluk_limit(satir["gunluk_liker_limit"])
+                - int(satir["bugun_liker"]),
+            ),
+            axis=1,
+        )
+        duzenlenen_limitler = st.data_editor(
+            limit_df,
+            hide_index=True,
+            width="stretch",
+            disabled=["username", "bugun_liker", "kalan"],
+            column_config={
+                "username": st.column_config.TextColumn("Hedef sayfa"),
+                "gunluk_liker_limit": st.column_config.NumberColumn(
+                    "Günlük limit (0 = varsayılan)",
+                    min_value=0,
+                    max_value=100_000,
+                    step=10,
+                    help="Sadece bu hedef sayfadan günlük toplanacak liker sayısı.",
+                ),
+                "bugun_liker": st.column_config.NumberColumn("Bugün toplanan"),
+                "kalan": st.column_config.NumberColumn("Kalan"),
+            },
+            key="hedef_gunluk_limit_editor",
+        )
+        if st.button("Limitleri kaydet", type="primary"):
+            for _, satir in duzenlenen_limitler.iterrows():
+                db.hedef_gunluk_limit_ayarla(
+                    str(satir["username"]),
+                    int(satir["gunluk_liker_limit"] or 0),
+                )
+            st.success("Günlük liker limitleri kaydedildi.")
+            st.rerun()
     else:
         st.info("Aktif hedef sayfa yok.")
 
@@ -81,6 +147,11 @@ with tek_tab:
     st.subheader("Seçili aktif hedefleri tara")
     if not hedefler:
         st.info("Önce Hedef sayfalar sekmesinden hedef ekleyin.")
+
+    v2_c1, v2_c2, v2_c3 = st.columns(3)
+    akilli_kesif_v2 = v2_c1.toggle("Akıllı Keşif (v2 post skoru + co-occurrence)", value=True)
+    yorumcu_topla = v2_c2.checkbox("Yorumcuları da topla (max 100/post)", value=False, disabled=not akilli_kesif_v2)
+    son_48_saat = v2_c3.checkbox("Sadece son 48 saat postları", value=False, disabled=not akilli_kesif_v2)
 
     if st.button("Taramayı başlat", type="primary", disabled=not hedefler):
         log_mesajlari: list[str] = []
@@ -108,7 +179,23 @@ with tek_tab:
                 canli_log.markdown("\n\n".join(log_mesajlari[-30:]))
 
             try:
-                sonuc = discovery.sayfa_tara(client, sayfa, int(hedef.get("post_sayisi") or DISCOVERY_POST_SAYISI), ilerleme)
+                if akilli_kesif_v2:
+                    sonuc = discovery_v2.sayfa_tara_v2(
+                        client,
+                        sayfa,
+                        int(hedef.get("post_sayisi") or DISCOVERY_POST_SAYISI),
+                        yorumcu_topla=yorumcu_topla,
+                        son_48_saat=son_48_saat,
+                        ilerleme_callback=ilerleme,
+                    )
+                else:
+                    sonuc = discovery.sayfa_tara(
+                        client,
+                        sayfa,
+                        int(hedef.get("post_sayisi") or DISCOVERY_POST_SAYISI),
+                        ilerleme,
+                        gunluk_limit=hedef.get("gunluk_liker_limit"),
+                    )
                 toplam_cekilen += int(sonuc.get("cekilen_liker") or 0)
                 for hata in sonuc.get("hatalar") or []:
                     tarama_hatalari.append(f"{sayfa}: {hata}")
@@ -139,7 +226,7 @@ with oto_tab:
     aktif_hedefler_ozet = db.hedef_listele(aktif=True)
     if aktif_hedefler_ozet:
         st.dataframe(
-            pd.DataFrame(aktif_hedefler_ozet)[["username", "post_sayisi", "son_tarama_ts"]],
+            pd.DataFrame(aktif_hedefler_ozet)[["username", "post_sayisi", "gunluk_liker_limit", "son_tarama_ts"]],
             width="stretch",
         )
     else:

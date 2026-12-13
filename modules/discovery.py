@@ -24,13 +24,14 @@ def _sleep(aralik: tuple[float, float]) -> None:
     time.sleep(random.uniform(*aralik))
 
 
-def _gunluk_limit_kontrol(ek: int = 0) -> None:
-    bugun = db.liker_gunluk_sayisi()
-    if bugun + ek > GUNLUK_LIKER_LIMIT:
-        raise RuntimeError(
-            f"Günlük liker limiti aşıldı: {bugun}/{GUNLUK_LIKER_LIMIT}. "
-            "Kalan istekler yarın devam edebilir."
-        )
+def etkin_gunluk_limit(gunluk_limit: int | None = None) -> int:
+    """Hedef sayfa için geçerli günlük liker limitini döner (0/None = config varsayılanı)."""
+
+    try:
+        deger = int(gunluk_limit or 0)
+    except (TypeError, ValueError):
+        deger = 0
+    return deger if deger > 0 else int(GUNLUK_LIKER_LIMIT)
 
 
 def _user_medias_al(client: Any, uid: Any, amount: int) -> tuple[list[Any], list[str]]:
@@ -122,9 +123,13 @@ def sayfa_tara(
     sayfa_username: str,
     post_sayisi: int,
     ilerleme_callback: Callable[[int, int, str], None] | None = None,
+    gunluk_limit: int | None = None,
 ) -> dict[str, Any]:
     """
     Hedef sayfanın son N postundan tüm likerleri çeker ve `likerler` tablosuna yazar.
+
+    `gunluk_limit` verilmezse/0 ise `config.GUNLUK_LIKER_LIMIT` kullanılır; limit her
+    hedef sayfa için ayrı sayılır.
 
     Returns:
         {"cekilen_liker": N, "post_sayisi": M, "hatalar": [...], ...}
@@ -134,8 +139,24 @@ def sayfa_tara(
     if not sayfa_username:
         raise ValueError("Sayfa kullanıcı adı boş olamaz.")
     post_sayisi = max(1, int(post_sayisi or 1))
+    limit = etkin_gunluk_limit(gunluk_limit)
+    limit_doldu = False
 
-    _gunluk_limit_kontrol()
+    if db.liker_gunluk_sayisi(sayfa_username) >= limit:
+        mesaj = (
+            f"{sayfa_username}: Günlük liker limiti doldu "
+            f"({db.liker_gunluk_sayisi(sayfa_username)}/{limit}); bu sayfa atlandı."
+        )
+        db.log_yaz("UYARI", "discovery", mesaj)
+        return {
+            "cekilen_liker": 0,
+            "eklenen_kayit": 0,
+            "post_sayisi": 0,
+            "istenen_post_sayisi": post_sayisi,
+            "gunluk_limit": limit,
+            "limit_doldu": True,
+            "hatalar": [mesaj],
+        }
     hatalar: list[str] = []
     cekilen_liker = 0
     eklenen_kayit = 0
@@ -153,7 +174,13 @@ def sayfa_tara(
     except Exception as exc:
         mesaj = f"{sayfa_username} kullanıcı id alınamadı: {exc}"
         db.log_yaz("HATA", "discovery", mesaj)
-        return {"cekilen_liker": 0, "post_sayisi": 0, "hatalar": [mesaj]}
+        return {
+            "cekilen_liker": 0,
+            "post_sayisi": 0,
+            "gunluk_limit": limit,
+            "limit_doldu": limit_doldu,
+            "hatalar": [mesaj],
+        }
 
     medya_listesi, post_hatalari = _user_medias_al(client, uid, post_sayisi)
     hatalar.extend(post_hatalari)
@@ -185,10 +212,22 @@ def sayfa_tara(
             "istenen_post_sayisi": post_sayisi,
             "media_count": media_count,
             "is_private": int(is_private),
+            "gunluk_limit": limit,
+            "limit_doldu": limit_doldu,
             "hatalar": hatalar,
         }
 
     for i, media in enumerate(medya_listesi):
+        if db.liker_gunluk_sayisi(sayfa_username) >= limit:
+            limit_doldu = True
+            mesaj = (
+                f"{sayfa_username}: Günlük liker limiti doldu ({limit}); "
+                "kalan postlar atlandı."
+            )
+            hatalar.append(mesaj)
+            db.log_yaz("UYARI", "discovery", mesaj)
+            break
+
         if ilerleme_callback:
             ilerleme_callback(i, toplam, f"Post {i + 1}/{toplam} likerleri çekiliyor...")
 
@@ -199,7 +238,6 @@ def sayfa_tara(
             db.log_yaz("HATA", "discovery", hata)
             continue
 
-        _gunluk_limit_kontrol()
         try:
             likers = client.media_likers(media.pk if hasattr(media, "pk") else media_pk) or []
             liker_listesi = list(likers.values()) if isinstance(likers, dict) else list(likers)
@@ -215,8 +253,16 @@ def sayfa_tara(
             cekilen_liker += len(kayitlar)
             islenen_post += 1
             db.log_yaz("INFO", "discovery", f"{sayfa_username}/{kaynak_post}: {len(liker_listesi)} liker")
-            if db.liker_gunluk_sayisi() > GUNLUK_LIKER_LIMIT:
-                raise RuntimeError(f"Günlük liker limiti aşıldı: {GUNLUK_LIKER_LIMIT}")
+            if db.liker_gunluk_sayisi(sayfa_username) >= limit:
+                limit_doldu = True
+                if i < toplam - 1:
+                    mesaj = (
+                        f"{sayfa_username}: Günlük liker limiti doldu ({limit}); "
+                        "kalan postlar atlandı."
+                    )
+                    hatalar.append(mesaj)
+                    db.log_yaz("UYARI", "discovery", mesaj)
+                    break
         except RuntimeError:
             raise
         except Exception as exc:
@@ -239,5 +285,7 @@ def sayfa_tara(
         "eklenen_kayit": eklenen_kayit,
         "post_sayisi": islenen_post,
         "istenen_post_sayisi": post_sayisi,
+        "gunluk_limit": limit,
+        "limit_doldu": limit_doldu,
         "hatalar": hatalar,
     }

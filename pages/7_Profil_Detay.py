@@ -12,7 +12,7 @@ import streamlit as st
 import db
 import ig_client
 from config import KVKK_UYARISI, TEMEL_POST_SAYISI
-from modules import bio_parser, ui, vlm_analyzer
+from modules import bio_parser, classifier_v2, interpreter, location_engine, quality, ui, vlm_analyzer
 
 ui.tema_uygula()
 st.title("Profil Detay")
@@ -130,6 +130,78 @@ st.caption(
 
 if kullanici.get("siniflandirma_gerekcesi"):
     st.info(f"**Sınıflandırma Gerekçesi:** {kullanici.get('siniflandirma_gerekcesi')}")
+
+# v2 Sinyal Matrisi, Bot Skoru ve Pass Durumu
+v2_m1, v2_m2, v2_m3, v2_m4 = st.columns(4)
+v2_m1.metric("Bot Skoru", f"{float(kullanici.get('bot_skoru') or 0):.2f}")
+v2_m2.metric("Çelişki Skoru", f"{float(kullanici.get('celiski_skoru') or 0):.2f}")
+v2_m3.metric(
+    "Pass Durumu",
+    "P3 Uzman" if kullanici.get("pass3_ts") else ("P2" if kullanici.get("pass2_ts") else ("P1" if kullanici.get("pass1_ts") else "-")),
+)
+v2_m4.metric("Güven Etiketi", quality.guven_etiketi(float(kullanici.get("vlm_cinsiyet_guven") or 0)))
+
+if kullanici.get("celiski_notu"):
+    st.warning(f"**Sinyal Çelişkisi:** {kullanici['celiski_notu']}")
+
+v2_btn1, v2_btn2, v2_btn3 = st.columns(3)
+if v2_btn1.button("v2 Konum & Anlatı Üret"):
+    location_engine.analiz_et(username, kaydet=True)
+    interpreter.anlati_uret(username, kaydet=True)
+    st.success("7 katmanlı konum ve 5 katmanlı anlatı güncellendi.")
+    st.rerun()
+if v2_btn2.button("Pass 2 (Post Görselleri)"):
+    try:
+        try:
+            client = ig_client.session_yukle()
+        except Exception:
+            client = None
+        classifier_v2.pass2_analiz(client, username)
+        st.success("Pass 2 analizi tamamlandı.")
+        st.rerun()
+    except Exception as exc:
+        st.error(f"Pass 2 hatası: {exc}")
+if v2_btn3.button("Pass 3 Uzman Dedektif"):
+    try:
+        try:
+            client = ig_client.session_yukle()
+        except Exception:
+            client = None
+        classifier_v2.pass3_uzman_analiz(client, username)
+        st.success("Pass 3 uzman analizi tamamlandı.")
+        st.rerun()
+    except Exception as exc:
+        st.error(f"Pass 3 hatası: {exc}")
+
+konum_v2 = _json_obje(kullanici.get("konum_v2_json"))
+if konum_v2:
+    s_b = konum_v2.get("sehir") or {}
+    sem_b = konum_v2.get("semt") or {}
+    u_b = konum_v2.get("ulke") or {}
+    konum_ozet = (
+        f"Ülke: <b>{u_b.get('deger', '-')}</b> · "
+        f"Şehir: <b>{s_b.get('deger') or '-'}</b> (güven: {s_b.get('guven', 0):.2f}) · "
+        f"Semt: <b>{sem_b.get('deger') or '-'}</b>"
+    )
+    if konum_v2.get("yurt_disi_suphesi"):
+        konum_ozet += " · <i>Yurt dışı şüphesi</i>"
+    if konum_v2.get("celiski"):
+        konum_ozet += f"<br>Uyarı: {konum_v2['celiski']}"
+    ui.kart("7 Katmanlı Konum Füzyonu (v2)", konum_ozet)
+    with st.expander("Konum Katman Detayı", expanded=False):
+        st.json(konum_v2.get("katman_detay") or {})
+
+anlati_v2 = _json_obje(kullanici.get("anlati_json"))
+if anlati_v2:
+    ui.kart(
+        "5 Katmanlı Profil Anlatısı (Gözlem)",
+        f"<div>{anlati_v2.get('kisisel_not', '')}</div>",
+    )
+    with st.expander("Anlatı Katmanları & Spekülasyonlar (Çıkarım)", expanded=False):
+        st.json({k: v for k, v in anlati_v2.items() if k != "spekulasyonlar"})
+        st.warning("Spekülasyonlar (Gözlem değil, düşük güvenli çıkarım):")
+        for sp in anlati_v2.get("spekulasyonlar") or []:
+            st.write(f"- {sp}")
 
 v1, v2 = st.columns(2)
 with v1:
