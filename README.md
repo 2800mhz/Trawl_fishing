@@ -1,3 +1,5 @@
+![Trawl Fishing Banner](assets/banner.jpg)
+
 # Trawl Fishing
 
 **Trawl Fishing** is a local, promptable **OSINT audience-discovery and profile intelligence workspace** built with Python, Streamlit, SQLite (WAL), and Vision-Language Models (fal.ai / OpenRouter).
