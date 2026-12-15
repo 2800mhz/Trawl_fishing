@@ -17,7 +17,7 @@ from typing import Any, Literal
 import requests
 import yaml
 from PIL import Image, ImageOps
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 import db
 from modules import bio_intel, bio_parser
@@ -105,6 +105,41 @@ Caption'lar:
 }
 
 
+YAS_ARALIGI_SECENEKLERI: tuple[str, ...] = ("18-24", "25-30", "31-40", "40+", "belirsiz")
+
+
+def _yas_araligi_duzelt(deger: Any) -> Any:
+    """Modelin serbest yaş aralığını şemadaki en yakın kovaya oturtur."""
+
+    if not isinstance(deger, str):
+        return deger
+    metin = deger.strip().lower().replace("–", "-").replace("—", "-").replace(" ", "")
+    if metin in YAS_ARALIGI_SECENEKLERI:
+        return metin
+    if metin.endswith("+"):
+        try:
+            alt = int(metin[:-1])
+        except ValueError:
+            return "belirsiz"
+        if alt >= 40:
+            return "40+"
+        if alt >= 31:
+            return "31-40"
+        if alt >= 25:
+            return "25-30"
+        return "18-24"
+    eslesme = re.fullmatch(r"(\d{1,2})-(\d{1,2})", metin)
+    if not eslesme:
+        return "belirsiz"
+    alt, ust = sorted((int(eslesme.group(1)), int(eslesme.group(2))))
+    if alt >= 40:
+        return "40+"
+    kovalar = (("18-24", 18, 24), ("25-30", 25, 30), ("31-40", 31, 40))
+    en_iyi = max(kovalar, key=lambda k: max(0, min(ust, k[2]) - max(alt, k[1]) + 1))
+    kesisim = max(0, min(ust, en_iyi[2]) - max(alt, en_iyi[1]) + 1)
+    return en_iyi[0] if kesisim else "belirsiz"
+
+
 class VLMOutput(BaseModel):
     """Temel VLM çıktısı."""
 
@@ -121,6 +156,20 @@ class VLMOutput(BaseModel):
     meslek_ipuclari: list[str] = Field(default_factory=list)
     bio_analiz: str = ""
     kisisel_not: str = ""
+
+    @field_validator("yas_araligi", mode="before")
+    @classmethod
+    def _yas_araligi_uyarla(cls, deger: Any) -> Any:
+        return _yas_araligi_duzelt(deger)
+
+    @field_validator("cinsiyet", mode="before")
+    @classmethod
+    def _cinsiyet_uyarla(cls, deger: Any) -> Any:
+        if not isinstance(deger, str):
+            return deger
+        metin = deger.strip().lower().replace("ı", "i").replace("İ", "i")
+        esleme = {"female": "kadin", "woman": "kadin", "male": "erkek", "man": "erkek", "unknown": "belirsiz"}
+        return esleme.get(metin, metin)
 
 
 class VLMDerinOutput(BaseModel):

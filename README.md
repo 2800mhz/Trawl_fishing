@@ -31,9 +31,12 @@ Designed for community managers, researchers, agencies, and product builders, it
   - **Pass 3:** Expert Detective pass synthesizing all signals for conflicted cases (`uzman_onay=1`).
 - **Cross-Modal Conflict Matrix:** Detects mismatches across name, PP, posts, bio, and network (`celiski_skoru > 0.30` → automatically flagged `belirsiz`).
 - **Quality Modes & Budget Estimator:** Choose `Fast`, `Balanced`, or `Deep` mode with upfront daily token-budget estimation.
+- **Schema hardening:** Free-form model age ranges are normalized into the configured buckets and common gender synonyms are mapped before validation, so a single formatting drift no longer discards an otherwise valid analysis.
 
 ### 4. Deep Bio Entity Extraction & Criteria Triage (`modules/bio_parser.py`, `modules/bio_intel.py`)
 - Extracts structured entities: university/department abbreviations, graduation years, city/district/campus clues, `@mention` context (partner, backup, project/business), quotes/lyrics, religious/philosophical references, and external links (`Linktree`, `GitHub`, `LinkedIn`, `YouTube`, `Spotify`, etc.).
+- **Broad Turkish city coverage:** all **81 provinces** (Turkish and ASCII spellings), major districts/neighborhoods, and university-to-city mappings (including İzmir universities and Anatolian campuses). City names are also detected as prefixes inside hashtags and mentions (`@izmirgencreklamcilar`, `@antalyaspor`).
+- **Evidence-based, deterministic selection:** stylized Unicode is normalized before matching; multi-city bios resolve to the most frequent/earliest mention with stored evidence, while ambiguous province names (`Ordu`, `Van`, `Uşak`) are accepted only in a clear location context (pin, separator, standalone line, hashtag, or "living in" phrasing).
 - **Natural-Language Criteria Triage:** Filter profiles with plain-language rules using either **0-token local rules** or **step-by-step LLM reasoning** into `UYGUN` (Match) / `ELENDI` (Rejected) / `BELIRSIZ` (Uncertain) with CSV export.
 
 ### 5. 7-Layer Location Fusion & 5-Layer Narrative (`modules/location_engine.py`, `modules/interpreter.py`)
@@ -41,9 +44,23 @@ Designed for community managers, researchers, agencies, and product builders, it
 - **5-Layer Narrative Interpreter:** Summarizes demographics, behavior, interests/brands/venues, and social circle while strictly separating low-confidence inferences into a dedicated **`spekulasyonlar`** array (**Observation ≠ Speculation**).
 - **Live Web Research & Report:** Researches unknown abbreviations, quotes, and Linktree sub-links via DuckDuckGo (cached locally) and synthesizes a 7-section intelligence report.
 
-### 6. Review Queue & Signal Health (`pages/9_Inceleme_Kuyrugu.py`, `pages/8_Analiz.py`)
+### 6. Review Queue, Signal Health & Daily Charts (`pages/9_Inceleme_Kuyrugu.py`, `pages/8_Analiz.py`)
 - Dedicated **Review Queue** for ambiguous/conflicted profiles with manual labeling (**Ground Truth**) and one-click Pass 3 Expert execution.
 - **Signal Health Dashboard** tracking Pass 1/2/3 coverage, conflict rate, bot detections, and Ground Truth count.
+- **Daily analytics:** date-range, account-type, city, and segment filters with daily **total** and **unique collection** counts, coverage cards, and Plotly charts for collection, classification, location, and VLM token usage.
+
+### 7. Whole-Network Analysis (`modules/network_intel.py`, `pages/10_Ag_Analizi.py`)
+- Collects a target account's **followers and/or following** with paginated, rate-limited requests; detects public vs. private access and whether the session follows the target.
+- **Bio enrichment** for network members (resumable, daily-limited) and local extraction of **city, school, department, interests, relationship and liker-overlap** signals.
+- **Fast parallel enrichment:** Instagram exposes no bulk biography endpoint, so bios are fetched one profile per request using stored `ig_pk` values. The worker runs `3` independent session clients in parallel, processes profiles in batches of `10`, and spaces each worker's requests `2–4s` apart. A 300-profile network finishes in roughly 8–10 minutes instead of ~2 hours.
+- Network-level charts, filters, top-member tables, CSV export, and a **DUR** control for the background enrichment worker.
+- **Rate limits:** member pagination sleeps `3–6s` between pages; bio enrichment is capped at `1000` profiles/day (`config.py`: `AG_AG_LIMIT_MAX`, `AG_PAGE_SIZE`, `AG_GUNLUK_PROFIL_LIMIT`, `AG_PROFIL_SLEEP`, `AG_PARALEL_SAYISI`, `AG_PARTI_BOYUTU`, `NETWORK_SLEEP`). On a `429`/`feedback_required` response the worker stops instead of hammering the API.
+- **Profile resolution fallback:** if Instagram returns `429`/`400 feedback_required` for `usernameinfo` or GraphQL, the module resolves the account via private user search + `users/{uid}/info/`; member `ig_pk` values are stored so bio enrichment can fetch profiles directly by ID.
+
+### 8. Batch Maintenance & VLM Backfill
+- **Safe bulk updates:** creates an SQLite backup before writes; field-level upserts preserve existing non-empty values and bulk operations are idempotent.
+- **Full data-quality pass:** re-parses every stored bio with the current city/school/interest parser, refreshes the 7-layer location fusion for all profiles, and backfills only the VLM analyses that are actually missing (resumable, budget-checked before each call).
+- **Latest maintenance snapshot:** `1,877` bios re-parsed with zero invalid JSON, city coverage `457 → 525` profiles, location fusion refreshed for `2,868` profiles, and VLM analyses `1,740 → 2,270` at roughly `753k` input tokens (well below the 2M/day cap). The remaining `598` bot-prefiltered rows have no bio or profile picture, so no VLM call is spent on them.
 
 ---
 
@@ -83,6 +100,7 @@ streamlit run app.py
 | `modules/location_engine.py` | 7-layer location fusion engine |
 | `modules/interpreter.py` | 5-layer profile narrative with observation/speculation separation |
 | `modules/quality.py` | Multi-signal bot scoring, conflict matrix, and signal health |
-| `modules/bio_parser.py` & `bio_intel.py` | Bio entity extraction, DuckDuckGo research, and confidence calibration |
-| `modules/vlm_analyzer.py` | fal.ai / OpenRouter VLM client, token budgeting, persona prompts, and reports |
-| `pages/1_Ayarlar.py` .. `9_Inceleme_Kuyrugu.py` | Multi-page Streamlit interface |
+| `modules/bio_parser.py` & `bio_intel.py` | Bio entity extraction, 81-province city matching, DuckDuckGo research, and confidence calibration |
+| `modules/network_intel.py` | Followers/following collection, bio enrichment, and network-level aggregation |
+| `modules/vlm_analyzer.py` | fal.ai / OpenRouter VLM client, token budgeting, schema repair, persona prompts, and reports |
+| `pages/1_Ayarlar.py` .. `10_Ag_Analizi.py` | Multi-page Streamlit interface |

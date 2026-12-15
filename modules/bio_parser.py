@@ -1,8 +1,9 @@
-"""Bio metinlerinden kapsamlı OSINT varlıkları (okul, bölüm, @mention, ayet, replik, link, isim sinyali) çıkarır."""
+"""Bio metinlerinden kapsamlı OSINT varlıkları (okul, bölüm, şehir, ilgi alanı, @mention, ayet, replik, link, isim sinyali) çıkarır."""
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any
 
 # ------------------------------ Sabit sözlükler & desenler ------------------------------
@@ -87,6 +88,26 @@ OKUL_KISALTMA_SOZLUK: dict[str, str] = {
     "nyu": "New York University (NYU)",
     "polimi": "Politecnico di Milano",
     "sorbonne": "Sorbonne Université",
+    "iue": "İzmir Ekonomi Üniversitesi",
+    "ieu": "İzmir Ekonomi Üniversitesi",
+    "idu": "İzmir Demokrasi Üniversitesi",
+    "ikçü": "İzmir Katip Çelebi Üniversitesi",
+    "ikcu": "İzmir Katip Çelebi Üniversitesi",
+    "cbu": "Manisa Celal Bayar Üniversitesi",
+    "gaün": "Gaziantep Üniversitesi",
+    "gaun": "Gaziantep Üniversitesi",
+    "pamukkale": "Pamukkale Üniversitesi",
+    "celal bayar": "Manisa Celal Bayar Üniversitesi",
+    "paü": "Pamukkale Üniversitesi",
+    "pau": "Pamukkale Üniversitesi",
+    "neü": "Necmettin Erbakan Üniversitesi",
+    "izbü": "İzmir Bakırçay Üniversitesi",
+    "izbu": "İzmir Bakırçay Üniversitesi",
+    "sbü": "Sağlık Bilimleri Üniversitesi",
+    "sbu": "Sağlık Bilimleri Üniversitesi",
+    "iztech": "İzmir Yüksek Teknoloji Enstitüsü (İYTE)",
+    "iuc": "İstanbul Üniversitesi-Cerrahpaşa",
+    "baskent": "Başkent Üniversitesi",
 }
 
 BOLUM_KISALTMA_SOZLUK: dict[str, str] = {
@@ -129,8 +150,119 @@ BOLUM_KISALTMA_SOZLUK: dict[str, str] = {
     "erasmus": "Erasmus Değişim Öğrencisi",
 }
 
-OKUL_RE = r"\b(odtü|odtu|metu|itü|itu|boğaziçi|bogazici|boun|bü|koç|koc|ku|bilkent|hacettepe|gazi|ytü|ytu|marmara|ege|9 eylül|dokuz eylül|deü|deu|sabancı|sabanci|özyeğin|ozyegin|bilgi|kadir has|khas|istanbul üni|iüc|gsü|gsu|tobb etü|tobb|bau|bahçeşehir|yeditepe|medipol|acıbadem|acibadem|msgsü|mimar sinan|ktü|iyte|gtü|akdeniz|uludağ|anadolu|esogü|estü|çukurova|omü|selçuk|erciyes|sakarya|tedü|tedu|başkent|çankaya|atılım|tum|rwth|eth|ucl|lse|nyu|polimi|sorbonne)\b"
-SEHIR_RE = r"\b(istanbul|ankara|izmir|bursa|antalya|adana|konya|kayseri|mersin|eskişehir|trabzon|kocaeli|samsun|muğla|bodrum|berlin|london|londra|paris|amsterdam|münih|munich|new york|milano|vienna|viyana)\b"
+ILGI_SOZLUK: dict[str, tuple[str, ...]] = {
+    "müzik": (
+        "müzik", "muzik", "music", "spotify", "konser", "concert", "festival", "gitar", "guitar",
+        "piyano", "piano", "dj", "rap", "hiphop", "rock", "jazz", "indie", "şarkı", "sarki",
+        "albüm", "album", "karaoke", "soundcloud",
+    ),
+    "seyahat": (
+        "seyahat", "travel", "gezgin", "wanderlust", "gezi", "tatil", "holiday", "backpack",
+        "vize", "visa", "uçak", "ucak", "otel", "airbnb", "pasaport", "rota", "roadtrip",
+    ),
+    "kahve": ("kahve", "coffee", "espresso", "latte", "barista", "çekirdek", "cekirdek", "starbucks"),
+    "futbol": (
+        "futbol", "football", "soccer", "galatasaray", "fenerbahçe", "fenerbahce", "beşiktaş",
+        "besiktas", "trabzonspor", "maç", "mac", "taraftar", "ultras", "tribün", "tribun",
+    ),
+    "basketbol": ("basketbol", "basketball", "nba", "euroleague", "basket"),
+    "oyun": (
+        "oyun", "gaming", "gamer", "playstation", "xbox", "steam", "valorant", "csgo", "lol",
+        "fortnite", "minecraft", "pubg", "esports", "e-spor", "twitch",
+    ),
+    "moda": (
+        "moda", "fashion", "stil", "style", "outfit", "ootd", "vintage", "kombin", "kıyafet",
+        "kiyafet", "tasarım", "tasarim",
+    ),
+    "sanat": ("sanat", "art", "artist", "resim", "painting", "illustrasyon", "illustration", "sergi", "galeri", "gallery"),
+    "fotoğraf": (
+        "fotoğraf", "fotograf", "photography", "foto", "kamera", "camera", "canon", "nikon",
+        "sony", "analog", "film",
+    ),
+    "kitap": (
+        "kitap", "book", "okuma", "reading", "edebiyat", "literature", "roman", "novel", "şiir",
+        "siir", "poetry", "yazar", "author", "goodreads",
+    ),
+    "sinema": ("sinema", "cinema", "film", "movie", "dizi", "series", "netflix", "letterboxd", "imdb", "yönetmen", "yonetmen"),
+    "fitness": (
+        "fitness", "spor", "gym", "antrenman", "workout", "vücut", "vucut", "bodybuilding",
+        "crossfit", "koşu", "kosu", "running", "maraton",
+    ),
+    "yoga": ("yoga", "meditasyon", "meditation", "mindfulness", "pilates", "wellness"),
+    "dans": ("dans", "dance", "salsa", "bachata", "tango", "koreografi", "choreography"),
+    "yemek": (
+        "yemek", "food", "foodie", "gurme", "tarif", "recipe", "mutfak", "kitchen", "chef",
+        "aşçı", "asci", "restoran", "restaurant",
+    ),
+    "tatlı": ("tatlı", "tatli", "dessert", "pasta", "kek", "cake", "çikolata", "cikolata", "baklava", "dondurma"),
+    "doğa": (
+        "doğa", "doga", "nature", "kamp", "camping", "hiking", "trekking", "yürüyüş", "yuruyus",
+        "dağ", "dag", "orman", "forest", "göl", "gol", "izcilik",
+    ),
+    "hayvan": ("hayvan", "animal", "kedi", "cat", "köpek", "kopek", "dog", "puppy", "pati", "veteriner"),
+    "teknoloji": (
+        "teknoloji", "technology", "tech", "yazılım", "yazilim", "software", "coding", "kod",
+        "developer", "python", "javascript", "yapay zeka", "artificial intelligence", "startup",
+    ),
+    "tasarım": ("tasarım", "tasarim", "design", "ui", "ux", "grafik", "graphic", "mimarlık", "mimarlik", "architecture"),
+    "makyaj": (
+        "makyaj", "makeup", "güzellik", "guzellik", "beauty", "skincare", "cilt bakımı",
+        "cilt bakimi", "kozmetik", "parfüm", "parfum",
+    ),
+    "otomobil": (
+        "otomobil", "araba", "car", "automotive", "bmw", "mercedes", "audi", "porsche", "motor",
+        "motosiklet", "motorcycle", "drift",
+    ),
+    "tiyatro": ("tiyatro", "theatre", "theater", "sahne", "stage", "oyunculuk", "acting"),
+    "anime": ("anime", "manga", "otaku", "cosplay", "japonya", "japan"),
+    "bilim": (
+        "bilim", "science", "fizik", "physics", "kimya", "chemistry", "biyoloji", "biology",
+        "astronomi", "astronomy", "uzay", "space", "nasa",
+    ),
+    "tarih": ("tarih", "history", "arkeoloji", "archaeology", "müze", "muze", "museum"),
+    "psikoloji": ("psikoloji", "psychology", "felsefe", "philosophy", "sosyoloji", "sociology"),
+    "astroloji": ("astroloji", "astrology", "burç", "burc", "horoscope", "tarot"),
+    "vegan": ("vegan", "vegetarian", "vejetaryen", "plant based", "bitkisel"),
+    "tenis": ("tenis", "tennis", "wimbledon"),
+    "voleybol": ("voleybol", "volleyball"),
+    "kayak": ("kayak", "snowboard", "ski"),
+    "sörf": ("sörf", "surf", "surfing", "dalgası", "dalgasi"),
+    "dalış": ("dalış", "dalis", "diving", "scuba"),
+    "yüzme": ("yüzme", "yuzme", "swimming", "swim"),
+    "satranç": ("satranç", "satranc", "chess"),
+    "girişimcilik": (
+        "girişimcilik", "girisimcilik", "girişim", "girisim", "startup", "entrepreneur",
+        "pazarlama", "marketing", "reklam", "advertising", "iş", "business",
+    ),
+    "finans": ("finans", "finance", "borsa", "stock", "kripto", "crypto", "bitcoin", "yatırım", "yatirim"),
+    "hukuk": ("hukuk", "law", "lawyer", "avukat"),
+    "tıp": ("tıp", "tip", "medicine", "doctor", "doktor", "hemşire", "hemsire", "sağlık", "saglik"),
+    "mühendislik": ("mühendis", "muhendis", "engineering", "engineer"),
+}
+
+OKUL_RE = r"\b(odtü|odtu|metu|itü|itu|boğaziçi|bogazici|boun|bü|koç|koc|ku|bilkent|hacettepe|gazi|ytü|ytu|marmara|ege|9 eylül|dokuz eylül|deü|deu|sabancı|sabanci|özyeğin|ozyegin|bilgi|kadir has|khas|istanbul üni|iüc|gsü|gsu|tobb etü|tobb|bau|bahçeşehir|yeditepe|medipol|acıbadem|acibadem|msgsü|mimar sinan|ktü|iyte|gtü|akdeniz|uludağ|anadolu|esogü|estü|çukurova|omü|selçuk|erciyes|sakarya|tedü|tedu|başkent|çankaya|atılım|iue|ieu|idu|ikçü|ikcu|cbu|gaün|gaun|pamukkale|celal bayar|paü|pau|neü|izbü|izbu|sbü|sbu|iztech|iuc|baskent|eü|koü|tum|rwth|eth|ucl|lse|nyu|polimi|sorbonne)\b"
+SEHIR_ADLARI: tuple[str, ...] = (
+    # Türkiye — 81 il (Türkçe ve ASCII yazımları)
+    "adana", "adıyaman", "adiyaman", "afyonkarahisar", "afyon", "ağrı", "agri", "amasya", "ankara",
+    "antalya", "artvin", "aydın", "aydin", "balıkesir", "balikesir", "bilecik", "bingöl", "bingol",
+    "bitlis", "bolu", "burdur", "bursa", "çanakkale", "canakkale", "çankırı", "cankiri", "çorum", "corum",
+    "denizli", "diyarbakır", "diyarbakir", "edirne", "elazığ", "elazig", "erzincan", "erzurum",
+    "eskişehir", "eskisehir", "gaziantep", "giresun", "gümüşhane", "gumushane", "hakkari", "hatay",
+    "ısparta", "isparta", "mersin", "istanbul", "izmir", "kars", "kastamonu", "kayseri", "kırklareli",
+    "kirklareli", "kırşehir", "kirsehir", "kocaeli", "konya", "kütahya", "kutahya", "malatya", "manisa",
+    "kahramanmaraş", "kahramanmaras", "mardin", "muğla", "mugla", "muş", "mus", "nevşehir", "nevsehir",
+    "niğde", "nigde", "ordu", "rize", "sakarya", "samsun", "siirt", "sinop", "sivas", "tekirdağ",
+    "tekirdag", "tokat", "trabzon", "tunceli", "şanlıurfa", "sanliurfa", "uşak", "usak", "van", "yozgat",
+    "zonguldak", "aksaray", "bayburt", "karaman", "kırıkkale", "kirikkale", "batman", "şırnak", "sirnak",
+    "bartın", "bartin", "ardahan", "ığdır", "iğdir", "igdir", "yalova", "karabük", "karabuk", "kilis", "osmaniye",
+    "düzce", "duzce",
+    # Yaygın yurt dışı şehirleri
+    "berlin", "london", "londra", "paris", "amsterdam", "münih", "munich", "new york", "milano", "milan",
+    "viyana", "vienna", "zürih", "zurich", "brüksel", "brussels", "roma", "rome", "madrid", "barselona",
+    "barcelona", "lizbon", "lisbon", "stockholm", "oslo", "kopenhag", "copenhagen", "helsinki", "dublin",
+    "toronto", "montreal", "los angeles", "san francisco", "chicago", "miami", "dubai", "tokyo", "seul", "seoul",
+)
+SEHIR_RE = r"\b(" + "|".join(sorted((re.escape(sehir) for sehir in SEHIR_ADLARI), key=len, reverse=True)) + r")\b"
 
 SEMT_SEHIR_SOZLUK: dict[str, str] = {
     # İzmir
@@ -139,6 +271,10 @@ SEMT_SEHIR_SOZLUK: dict[str, str] = {
     "urla": "izmir", "çeşme": "izmir", "cesme": "izmir", "alaçatı": "izmir", "alacati": "izmir",
     "balçova": "izmir", "balcova": "izmir", "narlıdere": "izmir", "bayraklı": "izmir", "foça": "izmir",
     "gaziemir": "izmir", "mavişehir": "izmir", "mavisehir": "izmir", "inciraltı": "izmir",
+    "dikili": "izmir", "çiğli": "izmir", "cigli": "izmir", "karabağlar": "izmir", "karabaglar": "izmir",
+    "güzelbahçe": "izmir", "guzelbahce": "izmir", "menemen": "izmir", "torbalı": "izmir", "torbali": "izmir",
+    "ödemiş": "izmir", "odemis": "izmir", "seferihisar": "izmir", "aliağa": "izmir", "aliaga": "izmir",
+    "bergama": "izmir", "karaburun": "izmir", "kemalpaşa": "izmir", "kemalpasa": "izmir", "kınık": "izmir", "kinik": "izmir",
     # İstanbul
     "kadıköy": "istanbul", "kadikoy": "istanbul", "beşiktaş": "istanbul", "besiktas": "istanbul",
     "şişli": "istanbul", "sisli": "istanbul", "bakırköy": "istanbul", "ataşehir": "istanbul",
@@ -153,6 +289,23 @@ SEMT_SEHIR_SOZLUK: dict[str, str] = {
     "oran": "ankara", "incek": "ankara", "batıkent": "ankara", "eryaman": "ankara",
     # Diğer
     "nilüfer": "bursa", "osmangazi": "bursa", "konyaaltı": "antalya", "lara": "antalya", "muratpaşa": "antalya",
+    "bodrum": "muğla", "marmaris": "muğla", "fethiye": "muğla", "datça": "muğla", "datca": "muğla",
+    "didim": "aydın", "kuşadası": "aydın", "kusadasi": "aydın", "alanya": "antalya",
+    "ayvalık": "balıkesir", "ayvalik": "balıkesir", "cunda": "balıkesir",
+    "izmit": "kocaeli", "gebze": "kocaeli", "adapazarı": "sakarya", "adapazari": "sakarya",
+    "meram": "konya", "selçuklu": "konya", "selcuklu": "konya", "melikgazi": "kayseri", "kocasinan": "kayseri",
+    "şahinbey": "gaziantep", "sahinbey": "gaziantep", "şehitkamil": "gaziantep", "sehitkamil": "gaziantep",
+    "kepez": "antalya", "odunpazarı": "eskişehir", "odunpazari": "eskişehir", "tepebaşı": "eskişehir", "tepebasi": "eskişehir",
+    "arnavutköy": "istanbul", "arnavutkoy": "istanbul", "avcılar": "istanbul", "avcilar": "istanbul",
+    "bağcılar": "istanbul", "bagcilar": "istanbul", "başakşehir": "istanbul", "basaksehir": "istanbul",
+    "bayrampaşa": "istanbul", "bayrampasa": "istanbul", "beykoz": "istanbul", "çekmeköy": "istanbul", "cekmekoy": "istanbul",
+    "esenler": "istanbul", "esenyurt": "istanbul", "güngören": "istanbul", "gungoren": "istanbul",
+    "kağıthane": "istanbul", "kagithane": "istanbul", "küçükçekmece": "istanbul", "kucukcekmece": "istanbul",
+    "sancaktepe": "istanbul", "sultangazi": "istanbul", "ümraniye": "istanbul", "umraniye": "istanbul",
+    "zeytinburnu": "istanbul", "silivri": "istanbul", "sultanbeyli": "istanbul",
+    "cerrahpaşa": "istanbul", "cerrahpasa": "istanbul",
+    "etimesgut": "ankara", "keçiören": "ankara", "kecioren": "ankara", "mamak": "ankara", "sincan": "ankara",
+    "yenimahalle": "ankara", "pursaklar": "ankara", "polatlı": "ankara", "polatli": "ankara",
 }
 
 OKUL_SEHIR_SOZLUK: dict[str, str] = {
@@ -171,6 +324,11 @@ OKUL_SEHIR_SOZLUK: dict[str, str] = {
     "uludağ": "bursa", "akdeniz": "antalya", "anadolu": "eskişehir", "esogü": "eskişehir", "estü": "eskişehir",
     "ktü": "trabzon", "çukurova": "adana", "çü": "adana", "omü": "samsun", "erciyes": "kayseri",
     "selçuk": "konya", "kocaeli üni": "kocaeli", "koü": "kocaeli",
+    "iue": "izmir", "ieu": "izmir", "idu": "izmir", "ikçü": "izmir", "ikcu": "izmir",
+    "cbu": "manisa", "celal bayar": "manisa", "gaün": "gaziantep", "gaun": "gaziantep",
+    "pamukkale": "denizli", "paü": "denizli", "pau": "denizli", "neü": "konya",
+    "izbü": "izmir", "izbu": "izmir", "sbü": "ankara", "sbu": "ankara", "iztech": "izmir",
+    "iuc": "istanbul", "baskent": "ankara",
 }
 
 ILISKI_KESIN_KELIME_RE = re.compile(
@@ -259,8 +417,9 @@ SAYFA_MARKA_KELIMELERI = {
 
 
 def _turkce_kucuk(metin: str) -> str:
-    """Türkçe İ/I karakterlerini arama için ASCII i'ye yaklaştırır."""
+    """Türkçe İ/I karakterlerini arama için ASCII i'ye yaklaştırır ve stilize Unicode'u sadeleştirir."""
 
+    metin = unicodedata.normalize("NFKC", metin)
     return metin.replace("İ", "i").replace("I", "i").lower().replace("i̇", "i")
 
 
@@ -385,6 +544,29 @@ def iliski_sinyali(bio: str | None, full_name: str | None = None) -> dict[str, A
     return {"durum": durum, "kanitlar": list(dict.fromkeys(kanitlar))}
 
 
+BELIRSIZ_SEHIRLER: frozenset[str] = frozenset({"ordu", "van", "uşak", "usak"})
+
+
+def _sehir_baglami_var(metin_kucuk: str, sehir: str) -> bool:
+    """Günlük kelimelerle karışabilen il adlarını yalnızca konum bağlamında kabul eder."""
+
+    if sehir not in BELIRSIZ_SEHIRLER:
+        return True
+    for satir in metin_kucuk.splitlines():
+        if satir.strip(" \t•·.-–—|/") == sehir:
+            return True
+    k = re.escape(sehir)
+    if re.search(rf"(?:📍|🏠|✈️|🏡)\s*[^\n]{{0,25}}{k}\b", metin_kucuk):
+        return True
+    if re.search(rf"(?:/|\||,|–|—|-)\s*{k}\b|\b{k}\s*(?:/|\||,|–|—|-)", metin_kucuk):
+        return True
+    if re.search(rf"#{k}\b", metin_kucuk):
+        return True
+    if re.search(rf"{k}(?:'|’)?(?:da|de|ta|te)?\s+(?:yaşıyorum|yasıyorum|yaşadığım|yasadiğim)", metin_kucuk):
+        return True
+    return bool(re.search(rf"(?:based in|living in|from)\s+{k}\b", metin_kucuk))
+
+
 def sehir_cikar(bio: str | None, konum_ipuclari: Any = None) -> dict[str, Any]:
     """Şehir, semt/ilçe, plaka ve üniversite üzerinden şehir çıkarımı yapar."""
 
@@ -398,16 +580,34 @@ def sehir_cikar(bio: str | None, konum_ipuclari: Any = None) -> dict[str, Any]:
         s = _turkce_kucuk(m.group(0))
         if s == "londra":
             s = "london"
+        if not _sehir_baglami_var(metin_kucuk, s):
+            continue
         aday_sehirler.append(s)
         kanitlar.append(f"Bio'da şehir: {s}")
 
-    # 2. İlçe / semt adı
+    # 2. İlçe / semt adı (çok kelimeli semtler dahil)
+    for semt in SEMT_SEHIR_SOZLUK:
+        if " " in semt and re.search(rf"(?<!\w){re.escape(semt)}(?!\w)", metin_kucuk):
+            s = SEMT_SEHIR_SOZLUK[semt]
+            aday_sehirler.append(s)
+            kanitlar.append(f"Semt/ilçe ({semt}) → {s}")
     kelimeler = re.findall(r"[a-zçğıöşü]+", metin_kucuk)
     for k in kelimeler:
-        if k in SEMT_SEHIR_SOZLUK:
+        if k in SEMT_SEHIR_SOZLUK and " " not in k:
             s = SEMT_SEHIR_SOZLUK[k]
             aday_sehirler.append(s)
             kanitlar.append(f"Semt/ilçe ({k}) → {s}")
+
+    # 2b. Hashtag / @mention içinde şehir öneki (ör. #izmirli, @antalyaspor)
+    belirsiz_onekler = {"van", "ordu", "kars", "bolu", "mus", "usak", "sinop", "rize"}
+    for etiket in re.findall(r"[@#]([a-z0-9_.]+)", metin_kucuk):
+        for sehir in SEHIR_ADLARI:
+            if sehir in belirsiz_onekler or len(sehir) < 4:
+                continue
+            if etiket.startswith(sehir) and len(etiket) >= len(sehir) + 2:
+                aday_sehirler.append(sehir)
+                kanitlar.append(f"Hashtag/mention ({etiket}) → {sehir}")
+                break
 
     # 3. Üniversite / okul -> şehir
     for m in OKUL_DESENI.finditer(metin_kucuk):
@@ -431,7 +631,12 @@ def sehir_cikar(bio: str | None, konum_ipuclari: Any = None) -> dict[str, Any]:
     if not aday_sehirler:
         return {"sehir": None, "guven": "belirsiz", "kanitlar": []}
 
-    en_sik = max(set(aday_sehirler), key=aday_sehirler.count)
+    sayac: dict[str, int] = {}
+    ilk_sira: dict[str, int] = {}
+    for sira, sehir in enumerate(aday_sehirler):
+        sayac[sehir] = sayac.get(sehir, 0) + 1
+        ilk_sira.setdefault(sehir, sira)
+    en_sik = max(sayac, key=lambda sehir: (sayac[sehir], -ilk_sira[sehir]))
     guven = "kesin" if any(k.startswith("Bio'da şehir") or k.startswith("Semt") for k in kanitlar) else "yuksek"
     return {"sehir": en_sik, "guven": guven, "kanitlar": list(dict.fromkeys(kanitlar))}
 
@@ -460,10 +665,28 @@ def parse(bio: str | None) -> dict[str, str | int | None]:
 
     return {
         "okul": _turkce_kucuk(okul_match.group(0)) if okul_match else None,
-        "sehir": (_turkce_kucuk(sehir_match.group(0)) if sehir_match else sehir_bilgi.get("sehir")),
+        "sehir": sehir_bilgi.get("sehir") or (_turkce_kucuk(sehir_match.group(0)) if sehir_match else None),
         "yas": yas,
         "is_": is_match.group(1) if is_match else None,
     }
+
+
+def ilgi_alanlari_cikar(bio: str | None) -> list[str]:
+    """Bio metni ve hashtag'lerden ilgi alanı sinyalleri çıkarır."""
+
+    metin = _turkce_kucuk((bio or "").strip())
+    if not metin:
+        return []
+    hashtagler = [_turkce_kucuk(etiket) for etiket in re.findall(r"#([\w]+)", metin, flags=re.UNICODE)]
+    bulunan: list[str] = []
+    for ilgi, anahtarlar in ILGI_SOZLUK.items():
+        for anahtar in anahtarlar:
+            anahtar_kucuk = _turkce_kucuk(anahtar)
+            desen = rf"(?<!\w){re.escape(anahtar_kucuk)}(?!\w)"
+            if re.search(desen, metin) or any(anahtar_kucuk in etiket for etiket in hashtagler):
+                bulunan.append(ilgi)
+                break
+    return bulunan
 
 
 def parse_detayli(bio: str | None, external_url: str | None = None) -> dict[str, Any]:
@@ -550,6 +773,9 @@ def parse_detayli(bio: str | None, external_url: str | None = None) -> dict[str,
 
     iliski_bilgi = iliski_sinyali(metin)
     sehir_bilgi = sehir_cikar(metin)
+    hashtagler = list(dict.fromkeys(
+        _turkce_kucuk(etiket) for etiket in re.findall(r"#([\w]+)", metin, flags=re.UNICODE)
+    ))
 
     return {
         "okullar": okullar,
@@ -564,6 +790,8 @@ def parse_detayli(bio: str | None, external_url: str | None = None) -> dict[str,
         "alinti_adaylari": alintilar,
         "linkler": linkler,
         "platform_handlelari": platform_handlelari,
+        "hashtagler": hashtagler,
+        "ilgi_alanlari": ilgi_alanlari_cikar(metin),
     }
 
 

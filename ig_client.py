@@ -108,6 +108,23 @@ def client_al() -> Any:
     return cl
 
 
+def istemci_kopyasi() -> Any:
+    """Aynı session ayarlarıyla bağımsız bir client üretir.
+
+    Paralel bio zenginleştirmede her iş parçacığı kendi client'ını kullanır;
+    böylece instagrapi'nin paylaşılan `requests.Session` durumu çakışmaz.
+    """
+
+    if not SESSION_FILE.exists():
+        raise RuntimeError("Session dosyası bulunamadı.")
+    cl = Client()
+    cl.load_settings(str(SESSION_FILE))
+    dogrulama = getattr(cl, "_has_private_auth", None)
+    if callable(dogrulama) and not dogrulama():
+        raise RuntimeError("Session özel API yetkisi taşımıyor.")
+    return cl
+
+
 def oturum_durumu() -> dict[str, Any]:
     """`{bagli, username, son_kontrol}` durum özeti."""
 

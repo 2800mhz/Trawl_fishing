@@ -19,6 +19,7 @@ KULLANICI_KOLONLARI = {
     "pp_hash",
     "is_private",
     "is_verified",
+    "ig_pk",
     "is_business",
     "business_category",
     "follower_count",
@@ -139,6 +140,7 @@ CREATE TABLE IF NOT EXISTS kullanicilar(
     pp_hash TEXT,
     is_private INTEGER,
     is_verified INTEGER,
+    ig_pk TEXT,
     is_business INTEGER,
     business_category TEXT,
     follower_count INTEGER,
@@ -260,6 +262,8 @@ CREATE TABLE IF NOT EXISTS network(
     cekilme_ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (username, follows_username, tur)
 );
+CREATE INDEX IF NOT EXISTS idx_network_username ON network(username);
+CREATE INDEX IF NOT EXISTS idx_network_follows ON network(follows_username);
 
 CREATE TABLE IF NOT EXISTS segmentler(
     username TEXT,
@@ -355,6 +359,7 @@ def _islem():
 
 
 YENI_KULLANICI_KOLONLARI: dict[str, str] = {
+    "ig_pk": "TEXT",
     "hesap_tipi": "TEXT",
     "gerceklik_skoru": "REAL",
     "pp_tipi": "TEXT",
@@ -844,6 +849,192 @@ def network_kullanici_temizle(username: str, tur: str | None = None) -> None:
             conn.executemany("DELETE FROM network WHERE username=?", [(_temiz_username(username),)])
 
 
+# ------------------------------ Ağ analizi ------------------------------
+
+
+def network_degistir(username: str, tur: str, uyeler: list[str]) -> int:
+    """Bir yönün (follower/following) ağ kayıtlarını atomik olarak yeniler."""
+
+    if tur not in {"follower", "following"}:
+        raise ValueError(f"Geçersiz ağ türü: {tur}")
+    temiz = list(dict.fromkeys(_temiz_username(u) for u in uyeler if _temiz_username(u)))
+    with _islem() as conn:
+        conn.execute(
+            "DELETE FROM network WHERE username=? AND tur=?",
+            (_temiz_username(username), tur),
+        )
+        if temiz:
+            conn.executemany(
+                "INSERT OR IGNORE INTO network(username, follows_username, tur) VALUES (?, ?, ?)",
+                [(_temiz_username(username), u, tur) for u in temiz],
+            )
+    return len(temiz)
+
+
+def ag_uyeleri_kaydet(uyeler: list[dict[str, Any]]) -> int:
+    """Ağ üyelerinin temel profil bilgilerini toplu ekler; mevcut alanları ezmez."""
+
+    satirlar: list[tuple[Any, ...]] = []
+    for uye in uyeler:
+        username = _temiz_username(str(uye.get("username") or ""))
+        if not username:
+            continue
+        satirlar.append(
+            (
+                username,
+                str(uye.get("full_name") or ""),
+                str(uye.get("pp_url") or ""),
+                int(bool(uye.get("is_private"))),
+                int(bool(uye.get("is_verified"))),
+                str(uye.get("ig_pk") or ""),
+            )
+        )
+    if not satirlar:
+        return 0
+    with _islem() as conn:
+        conn.executemany(
+            """
+            INSERT INTO kullanicilar(
+                username, full_name, pp_url, is_private, is_verified, ig_pk, toplanma_ts
+            ) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(username) DO UPDATE SET
+                full_name=COALESCE(NULLIF(excluded.full_name, ''), kullanicilar.full_name),
+                pp_url=COALESCE(NULLIF(excluded.pp_url, ''), kullanicilar.pp_url),
+                is_private=MAX(COALESCE(kullanicilar.is_private, 0), excluded.is_private),
+                is_verified=MAX(COALESCE(kullanicilar.is_verified, 0), excluded.is_verified),
+                ig_pk=COALESCE(NULLIF(excluded.ig_pk, ''), kullanicilar.ig_pk)
+            """,
+            satirlar,
+        )
+    return len(satirlar)
+
+
+def ag_uyeler(username: str) -> list[dict[str, Any]]:
+    """Bir hesabın takipçi/takip ağındaki üyeleri, profil bilgileriyle döner."""
+
+    with _islem() as conn:
+        return _liste(
+            conn.execute(
+                """
+                SELECT
+                    u.username,
+                    u.takipci,
+                    u.takip_edilen,
+                    k.full_name,
+                    k.bio,
+                    k.pp_url,
+                    k.is_private,
+                    k.is_verified,
+                    k.ig_pk,
+                    k.is_business,
+                    k.follower_count,
+                    k.following_count,
+                    k.external_url,
+                    k.sehir,
+                    k.okul,
+                    k.is_,
+                    k.yas,
+                    k.vlm_cinsiyet,
+                    k.vlm_yas_araligi,
+                    k.vlm_ilgi_alanlari,
+                    k.bio_varliklar,
+                    k.hesap_tipi,
+                    k.follow_status,
+                    k.toplanma_ts,
+                    k.guncelleme_ts,
+                    k.vlm_ts
+                FROM (
+                    SELECT
+                        follows_username AS username,
+                        MAX(CASE WHEN tur='follower' THEN 1 ELSE 0 END) AS takipci,
+                        MAX(CASE WHEN tur='following' THEN 1 ELSE 0 END) AS takip_edilen
+                    FROM network
+                    WHERE username=?
+                    GROUP BY follows_username
+                ) u
+                LEFT JOIN kullanicilar k ON k.username=u.username
+                ORDER BY COALESCE(k.follower_count, 0) DESC, u.username ASC
+                """,
+                (_temiz_username(username),),
+            ).fetchall()
+        )
+
+
+def ag_bekleyen_profiller(username: str, limit: int | None = None) -> list[str]:
+    """Biyografisi henüz çekilmemiş veya ayrıştırılmamış ağ üyelerini döner."""
+
+    sql = """
+        SELECT u.username
+        FROM (
+            SELECT DISTINCT follows_username AS username
+            FROM network
+            WHERE username=?
+        ) u
+        LEFT JOIN kullanicilar k ON k.username=u.username
+        WHERE k.username IS NULL
+           OR k.bio_varliklar IS NULL
+           OR TRIM(k.bio_varliklar)=''
+        ORDER BY COALESCE(k.follower_count, 0) DESC, u.username ASC
+    """
+    params: list[Any] = [_temiz_username(username)]
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(int(limit))
+    with _islem() as conn:
+        return [row["username"] for row in conn.execute(sql, params).fetchall()]
+
+
+def ag_hedefleri() -> list[dict[str, Any]]:
+    """Daha önce ağı çekilmiş hesapları ve üye sayılarını döner."""
+
+    with _islem() as conn:
+        return _liste(
+            conn.execute(
+                """
+                SELECT
+                    username,
+                    COUNT(DISTINCT follows_username) AS uye_sayisi,
+                    MAX(cekilme_ts) AS son_ts
+                FROM network
+                GROUP BY username
+                ORDER BY son_ts DESC
+                """
+            ).fetchall()
+        )
+
+
+def ag_liker_kesisimi(username: str) -> list[dict[str, Any]]:
+    """Ağ üyelerinden daha önce liker olarak toplananları döner."""
+
+    with _islem() as conn:
+        return _liste(
+            conn.execute(
+                """
+                SELECT
+                    l.username,
+                    COUNT(DISTINCT l.kaynak_sayfa) AS sayfa_sayisi,
+                    COUNT(*) AS kayit_sayisi
+                FROM (SELECT DISTINCT follows_username FROM network WHERE username=?) n
+                JOIN likerler l ON l.username=n.follows_username
+                GROUP BY l.username
+                ORDER BY sayfa_sayisi DESC, kayit_sayisi DESC
+                """,
+                (_temiz_username(username),),
+            ).fetchall()
+        )
+
+
+def ag_bugun_zenginlestirilen() -> int:
+    """Bugün ağ analizi için çekilen profil bio sayısını döner (UTC)."""
+
+    with _islem() as conn:
+        return int(
+            conn.execute(
+                "SELECT COUNT(*) FROM log WHERE modul='ag_profil' AND date(ts)=date('now')"
+            ).fetchone()[0]
+        )
+
+
 # ------------------------------ API kullanımı ------------------------------
 
 
@@ -1109,6 +1300,286 @@ def liker_gunluk_benzersiz_sayisi(sayfa: str | None = None) -> int:
             conn.execute(
                 "SELECT COUNT(DISTINCT username) FROM likerler WHERE date(cekilme_ts)=date('now')"
             ).fetchone()[0]
+        )
+
+
+# ------------------------------ Günlük toplama trendi ------------------------------
+
+LIKER_BOYUT_SQL: dict[str, str] = {
+    "cinsiyet": "COALESCE(NULLIF(k.vlm_cinsiyet, ''), 'belirsiz')",
+    "sehir": "COALESCE(NULLIF(TRIM(k.sehir), ''), 'belirsiz')",
+    "yas": "COALESCE(NULLIF(k.vlm_yas_araligi, ''), 'belirsiz')",
+    "durum": "COALESCE(NULLIF(k.follow_status, ''), 'yok')",
+    "kaynak": "COALESCE(NULLIF(l.kaynak_sayfa, ''), 'belirsiz')",
+}
+
+
+def _liker_filtre_sql(filtre: dict[str, Any] | None = None) -> tuple[str, list[Any]]:
+    """Günlük trend sorguları için ortak WHERE koşulu üretir."""
+
+    filtre = filtre or {}
+    kosullar = ["1=1"]
+    params: list[Any] = []
+
+    if filtre.get("baslangic"):
+        kosullar.append("date(l.cekilme_ts, 'localtime') >= ?")
+        params.append(str(filtre["baslangic"]))
+    if filtre.get("bitis"):
+        kosullar.append("date(l.cekilme_ts, 'localtime') <= ?")
+        params.append(str(filtre["bitis"]))
+
+    esleme = {
+        "sayfalar": "l.kaynak_sayfa",
+        "sehirler": "COALESCE(NULLIF(TRIM(k.sehir), ''), 'belirsiz')",
+        "cinsiyetler": "COALESCE(NULLIF(k.vlm_cinsiyet, ''), 'belirsiz')",
+        "yaslar": "COALESCE(NULLIF(k.vlm_yas_araligi, ''), 'belirsiz')",
+        "durumlar": "COALESCE(NULLIF(k.follow_status, ''), 'yok')",
+    }
+    for anahtar, ifade in esleme.items():
+        degerler = [
+            str(deger).strip()
+            for deger in (filtre.get(anahtar) or [])
+            if deger is not None and str(deger).strip()
+        ]
+        if degerler:
+            kosullar.append(f"{ifade} IN ({','.join('?' for _ in degerler)})")
+            params.extend(degerler)
+
+    return " AND ".join(kosullar), params
+
+
+def liker_tarih_araligi() -> tuple[str | None, str | None]:
+    """Liker verisinin lokal tarih olarak ilk ve son gününü döner."""
+
+    with _islem() as conn:
+        row = conn.execute(
+            """
+            SELECT
+                MIN(date(cekilme_ts, 'localtime')) AS ilk,
+                MAX(date(cekilme_ts, 'localtime')) AS son
+            FROM likerler
+            """
+        ).fetchone()
+    return (row["ilk"], row["son"]) if row else (None, None)
+
+
+def liker_trend_filtre_secenekleri() -> dict[str, list[str]]:
+    """Günlük trend filtreleri için mevcut değerleri döner."""
+
+    def _sirala(degerler: list[str]) -> list[str]:
+        gorulen: set[str] = set()
+        sonuc: list[str] = []
+        for deger in degerler:
+            if deger and deger not in gorulen:
+                gorulen.add(deger)
+                sonuc.append(deger)
+        return sonuc
+
+    with _islem() as conn:
+        sayfalar = [
+            row[0]
+            for row in conn.execute(
+                """
+                SELECT DISTINCT kaynak_sayfa FROM likerler
+                WHERE kaynak_sayfa IS NOT NULL AND TRIM(kaynak_sayfa) != ''
+                ORDER BY kaynak_sayfa
+                """
+            ).fetchall()
+        ]
+        sehirler = [
+            row[0]
+            for row in conn.execute(
+                """
+                SELECT DISTINCT TRIM(sehir) FROM kullanicilar
+                WHERE sehir IS NOT NULL AND TRIM(sehir) != ''
+                ORDER BY 1
+                """
+            ).fetchall()
+        ]
+        cinsiyetler = [
+            row[0]
+            for row in conn.execute(
+                """
+                SELECT DISTINCT vlm_cinsiyet FROM kullanicilar
+                WHERE vlm_cinsiyet IS NOT NULL AND TRIM(vlm_cinsiyet) != ''
+                ORDER BY 1
+                """
+            ).fetchall()
+        ]
+        yaslar = [
+            row[0]
+            for row in conn.execute(
+                """
+                SELECT DISTINCT vlm_yas_araligi FROM kullanicilar
+                WHERE vlm_yas_araligi IS NOT NULL AND TRIM(vlm_yas_araligi) != ''
+                ORDER BY 1
+                """
+            ).fetchall()
+        ]
+        durumlar = [
+            row[0]
+            for row in conn.execute(
+                """
+                SELECT DISTINCT follow_status FROM kullanicilar
+                WHERE follow_status IS NOT NULL AND TRIM(follow_status) != ''
+                ORDER BY 1
+                """
+            ).fetchall()
+        ]
+
+    return {
+        "sayfalar": _sirala(sayfalar),
+        "sehirler": _sirala(sehirler + ["belirsiz"]),
+        "cinsiyetler": _sirala(["kadin", "erkek", "belirsiz"] + cinsiyetler),
+        "yaslar": _sirala(["18-24", "25-30", "31-40", "40+", "belirsiz"] + yaslar),
+        "durumlar": _sirala(["yok", "beklemede", "kabul", "ret"] + durumlar),
+    }
+
+
+def liker_filtre_ozeti(filtre: dict[str, Any] | None = None) -> dict[str, int]:
+    """Filtreye uyan toplam kayıt, benzersiz profil ve sınıflandırılan sayısını döner."""
+
+    where, params = _liker_filtre_sql(filtre)
+    with _islem() as conn:
+        row = conn.execute(
+            f"""
+            SELECT
+                COUNT(*) AS toplam,
+                COUNT(DISTINCT l.username) AS benzersiz,
+                COUNT(DISTINCT CASE
+                    WHEN k.vlm_ts IS NOT NULL AND TRIM(k.vlm_ts) != '' THEN l.username
+                END) AS siniflandirilan
+            FROM likerler l
+            LEFT JOIN kullanicilar k ON k.username = l.username
+            WHERE {where}
+            """,
+            params,
+        ).fetchone()
+    return {
+        "toplam": int(row["toplam"] or 0),
+        "benzersiz": int(row["benzersiz"] or 0),
+        "siniflandirilan": int(row["siniflandirilan"] or 0),
+    }
+
+
+def liker_gunluk_trend(filtre: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Günlük toplam/benzersiz liker ve cinsiyet kırılımını döner (lokal gün)."""
+
+    where, params = _liker_filtre_sql(filtre)
+    with _islem() as conn:
+        return _liste(
+            conn.execute(
+                f"""
+                SELECT
+                    date(l.cekilme_ts, 'localtime') AS gun,
+                    COUNT(*) AS toplam,
+                    COUNT(DISTINCT l.username) AS benzersiz,
+                    COUNT(DISTINCT CASE
+                        WHEN COALESCE(NULLIF(k.vlm_cinsiyet, ''), 'belirsiz') = 'kadin'
+                        THEN l.username
+                    END) AS kadin,
+                    COUNT(DISTINCT CASE
+                        WHEN COALESCE(NULLIF(k.vlm_cinsiyet, ''), 'belirsiz') = 'erkek'
+                        THEN l.username
+                    END) AS erkek,
+                    COUNT(DISTINCT CASE
+                        WHEN COALESCE(NULLIF(k.vlm_cinsiyet, ''), 'belirsiz') = 'belirsiz'
+                        THEN l.username
+                    END) AS belirsiz_cinsiyet,
+                    COUNT(DISTINCT CASE
+                        WHEN k.vlm_ts IS NOT NULL AND TRIM(k.vlm_ts) != '' THEN l.username
+                    END) AS siniflandirilan
+                FROM likerler l
+                LEFT JOIN kullanicilar k ON k.username = l.username
+                WHERE {where}
+                GROUP BY gun
+                ORDER BY gun ASC
+                """,
+                params,
+            ).fetchall()
+        )
+
+
+def liker_gunluk_yeni_profiller(filtre: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Filtrede ilk kez görülen profillerin günlük sayısını döner."""
+
+    where, params = _liker_filtre_sql(filtre)
+    with _islem() as conn:
+        return _liste(
+            conn.execute(
+                f"""
+                SELECT ilk_gun AS gun, COUNT(*) AS yeni_profil
+                FROM (
+                    SELECT l.username, MIN(date(l.cekilme_ts, 'localtime')) AS ilk_gun
+                    FROM likerler l
+                    LEFT JOIN kullanicilar k ON k.username = l.username
+                    WHERE {where}
+                    GROUP BY l.username
+                )
+                GROUP BY ilk_gun
+                ORDER BY ilk_gun ASC
+                """,
+                params,
+            ).fetchall()
+        )
+
+
+def liker_gunluk_kirilim(
+    filtre: dict[str, Any] | None = None,
+    boyut: str = "cinsiyet",
+) -> list[dict[str, Any]]:
+    """Günlük benzersiz profil sayısını seçilen boyuta göre kırar."""
+
+    ifade = LIKER_BOYUT_SQL.get(boyut)
+    if not ifade:
+        raise ValueError(f"Geçersiz kırılım boyutu: {boyut}")
+    where, params = _liker_filtre_sql(filtre)
+    with _islem() as conn:
+        return _liste(
+            conn.execute(
+                f"""
+                SELECT
+                    date(l.cekilme_ts, 'localtime') AS gun,
+                    {ifade} AS kategori,
+                    COUNT(*) AS toplam,
+                    COUNT(DISTINCT l.username) AS benzersiz
+                FROM likerler l
+                LEFT JOIN kullanicilar k ON k.username = l.username
+                WHERE {where}
+                GROUP BY gun, kategori
+                ORDER BY gun ASC, benzersiz DESC
+                """,
+                params,
+            ).fetchall()
+        )
+
+
+def liker_kirilim_ozeti(
+    filtre: dict[str, Any] | None = None,
+    boyut: str = "cinsiyet",
+) -> list[dict[str, Any]]:
+    """Filtre aralığındaki toplam ve benzersiz profil sayısını boyuta göre döner."""
+
+    ifade = LIKER_BOYUT_SQL.get(boyut)
+    if not ifade:
+        raise ValueError(f"Geçersiz kırılım boyutu: {boyut}")
+    where, params = _liker_filtre_sql(filtre)
+    with _islem() as conn:
+        return _liste(
+            conn.execute(
+                f"""
+                SELECT
+                    {ifade} AS kategori,
+                    COUNT(*) AS toplam,
+                    COUNT(DISTINCT l.username) AS benzersiz
+                FROM likerler l
+                LEFT JOIN kullanicilar k ON k.username = l.username
+                WHERE {where}
+                GROUP BY kategori
+                ORDER BY benzersiz DESC, kategori ASC
+                """,
+                params,
+            ).fetchall()
         )
 
 

@@ -61,6 +61,14 @@ DISCOVERY_POST_SAYISI = 5
 COLLECTOR_POST_SAYISI = 12
 COLLECTOR_NETWORK_LIMIT = 100
 
+# Ağ analizi (tek hesabın takipçi + takip listesi)
+AG_AG_LIMIT_MAX = 5000  # "Tümü" seçilse bile en fazla bu kadar üye çekilir
+AG_PAGE_SIZE = 200  # sayfa başına üye; her sayfa arasında NETWORK_SLEEP uygulanır
+AG_GUNLUK_PROFIL_LIMIT = 1000  # günde en fazla bio zenginleştirme isteği
+AG_PROFIL_SLEEP = (2, 4)  # her paralel işçinin istekleri arası bekleme (sn)
+AG_PARALEL_SAYISI = 3  # aynı anda kullanılan bağımsız Instagram client sayısı
+AG_PARTI_BOYUTU = 10  # her turda paralel işlenecek profil sayısı
+
 # KVKK ve sabit uyarı
 KVKK_UYARISI = (
     "Bu araç kişisel veri toplar. KVKK kapsamındadır. "

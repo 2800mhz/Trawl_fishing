@@ -43,6 +43,7 @@ st.markdown(
 3. **3 Geçişli Sınıflandırma & Kalibrasyon** → Bot ön elemesi (`≥0.60`), Pass 1/2/3 çoklu-sinyal analizi ve çelişki matrisi ile profilleri ayırır.
 4. **Kriterle Ayır & Ayıkla** → Doğal dilde yazdığınız kurallara göre profilleri `UYGUN` / `ELENDI` / `BELIRSIZ` olarak ayıklar ve CSV üretir.
 5. **7 Katmanlı Konum, 5 Katmanlı Anlatı & İnceleme Kuyruğu** → Gözlem ve spekülasyonu ayırır; belirsiz profilleri Ground Truth için kuyruğa alır.
+6. **Ağ Analizi** → Bir hesabın takipçi/takip ağını çeker, üyelerin biolarındaki şehir, okul, bölüm ve ilgi alanlarını çıkarır; topluluk yapısını ve liker kesişimini raporlar.
 """,
         """
 1. **Settings & VLM Settings** → Connect your Instagram session, configure your fal.ai API key, and customize the **Target Persona & Trust-Scale Prompt**.
@@ -50,6 +51,7 @@ st.markdown(
 3. **3-Pass Classification & Calibration** → Applies pre-VLM bot filtering (`≥0.60`), Pass 1/2/3 multi-modal analysis, and a cross-modal conflict matrix.
 4. **Natural-Language Criteria Triage** → Filters profiles against custom criteria into `UYGUN` (Match) / `ELENDI` (Rejected) / `BELIRSIZ` (Uncertain) with CSV export.
 5. **7-Layer Location, 5-Layer Narrative & Review Queue** → Separates observed facts from speculation and routes ambiguous profiles to a Ground Truth review queue.
+6. **Network Analysis** → Collects a target's followers/following, extracts city, school, department and interest signals from bios, and reports community structure plus liker overlap.
 """,
     )
 )

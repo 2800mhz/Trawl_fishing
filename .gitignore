@@ -7,6 +7,8 @@ venv/
 data/app.db
 data/app.db-wal
 data/app.db-shm
+data/app.db.bak_*
+data/*.log
 data/pp_cache/*
 !data/pp_cache/.gitkeep
 data/post_cache/*
