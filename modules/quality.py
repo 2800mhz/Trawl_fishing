@@ -2,22 +2,69 @@
 
 from __future__ import annotations
 
-import json
 import re
-from collections import Counter
+import unicodedata
 from typing import Any
 
 import db
 from modules import bio_parser
 
-KRIPTO_SPAM_RE = re.compile(
-    r"\b(crypto|kripto|btc|eth|usdt|forex|trading|airdrop|giveaway|dm for promo|promo|onlyfans|18\+|yatırım|kazanç)\b",
+GUCLU_SPAM_RE = re.compile(
+    r"(?<!\w)(?:onlyfans|usdt|airdrop|giveaway|dm\s+for\s+promo|btc|forex|kripto|18\+)(?!\w)",
+    re.IGNORECASE,
+)
+BELIRSIZ_SPAM_RE = re.compile(
+    r"(?<!\w)(?:trading|yatırım|kazanç|promo|crypto|eth)(?!\w)",
     re.IGNORECASE,
 )
 
 _META_ZORUNLU_ALANLAR = ("full_name", "bio", "pp_url")
 
 _KATEGORILER = ("davranissal", "gorsel", "dilsel", "isim")
+
+_EMOJI_ARALIKLARI = (
+    (0x1F000, 0x1FAFF),
+    (0x2600, 0x27BF),
+    (0xFE00, 0xFE0F),
+)
+_EMOJI_EK_KODLARI = {0x200D, 0x20E3}
+_YAYGIN_AYIRICILAR = set("|·•~/–—-")
+
+
+def _emoji_karakteri_mi(karakter: str) -> bool:
+    kod = ord(karakter)
+    if kod in _EMOJI_EK_KODLARI:
+        return True
+    return any(alt <= kod <= ust for alt, ust in _EMOJI_ARALIKLARI)
+
+
+def _icerik_karakteri_mi(karakter: str) -> bool:
+    """Sembol/emoji oranı hesabında paydaya girecek anlamlı içerik karakteri."""
+
+    if karakter.isspace() or karakter in _YAYGIN_AYIRICILAR or _emoji_karakteri_mi(karakter):
+        return False
+    return unicodedata.category(karakter)[0] not in ("P", "Z", "C", "M")
+
+
+def _spam_puanlari(bio_norm: str) -> tuple[float, list[str]]:
+    """Güçlü ve belirsiz spam anahtar kelimelerini tekrar saymadan puanlar."""
+
+    puan = 0.0
+    nedenler: list[str] = []
+    guclu_eslesmeler = list(GUCLU_SPAM_RE.finditer(bio_norm))
+    kalan_metin = bio_norm
+    if guclu_eslesmeler:
+        puan += 0.40
+        nedenler.append("Güçlü spam/kripto anahtar kelimesi")
+        karakterler = list(bio_norm)
+        for eslesme in guclu_eslesmeler:
+            for indeks in range(eslesme.start(), eslesme.end()):
+                karakterler[indeks] = " "
+        kalan_metin = "".join(karakterler)
+    if BELIRSIZ_SPAM_RE.search(kalan_metin):
+        puan += 0.10
+        nedenler.append("Belirsiz kripto/promo anahtar kelimesi")
+    return puan, nedenler
 
 
 def profil_meta_cekildi(kullanici: dict[str, Any]) -> bool:
@@ -78,7 +125,7 @@ def bot_skoru_hesapla(
     kategori: dict[str, float] = {ad: 0.0 for ad in _KATEGORILER}
     nedenler: list[str] = []
 
-    bio = (kullanici.get("bio") or "").strip()
+    bio = bio_parser.metin_normalize(kullanici.get("bio") or "").strip()
     full_name = (kullanici.get("full_name") or "").strip()
     pp_tip = pp_tipi if pp_tipi is not None else (kullanici.get("pp_tipi") or "belirsiz")
     pp_url_var = bool(str(kullanici.get("pp_url") or "").strip())
@@ -116,17 +163,16 @@ def bot_skoru_hesapla(
 
     # 3. Dilsel
     if bio:
-        harf_sayisi = sum(ch.isalnum() for ch in bio)
-        anlamsiz_oran = 1.0 - (harf_sayisi / max(1, len(bio.replace(" ", ""))))
-        if len(bio) >= 8 and harf_sayisi == 0:
-            kategori["dilsel"] += 0.15
-            nedenler.append("Bio sadece emoji/sembol")
-        elif len(bio) >= 12 and anlamsiz_oran > 0.45:
-            kategori["dilsel"] += 0.20
-            nedenler.append("Bio'da yüksek sembol/anlamsız karakter oranı")
-        if KRIPTO_SPAM_RE.search(bio):
-            kategori["dilsel"] += 0.40
-            nedenler.append("Kripto/promo/spam anahtar kelimesi")
+        icerik = [ch for ch in bio if _icerik_karakteri_mi(ch)]
+        if len(icerik) >= 6:
+            anlamsiz_oran = sum(1 for ch in icerik if not ch.isalnum()) / len(icerik)
+            if anlamsiz_oran > 0.45:
+                kategori["dilsel"] += 0.05
+                nedenler.append("Bio'da anlamsız sembol dizisi")
+        spam_puan, spam_nedenleri = _spam_puanlari(bio)
+        if spam_puan:
+            kategori["dilsel"] += spam_puan
+            nedenler.extend(spam_nedenleri)
 
     # 4. İsim
     if full_name:

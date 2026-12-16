@@ -103,11 +103,18 @@ def test_tek_kategori_kripto_ve_tavan_bot_supheli_yapmaz():
     assert tek["bot_skoru"] < 0.60
 
     tavan = quality.bot_skoru_hesapla(
-        {"username": "tavan", "bio": "crypto @@@@@@@@@@@@"},
+        {
+            "username": "tavan",
+            "full_name": "",
+            "bio": "",
+            "pp_tipi": "bos_varsayilan",
+            "pp_url": "",
+        },
         postlar=None,
-        meta_cekildi=False,
+        meta_cekildi=True,
+        stok_foto_ipucu=True,
     )
-    assert tavan["kategori_puanlari"]["dilsel"] >= 0.60
+    assert tavan["kategori_puanlari"]["gorsel"] >= 0.60
     assert tavan["bot_skoru"] == 0.59
     assert tavan["bot_etiket"] != "bot_supheli"
 

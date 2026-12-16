@@ -416,10 +416,16 @@ SAYFA_MARKA_KELIMELERI = {
 }
 
 
+def metin_normalize(metin: str | None) -> str:
+    """Stilize Unicode karakterleri NFKC ile sadeleştirir."""
+
+    return unicodedata.normalize("NFKC", metin or "")
+
+
 def _turkce_kucuk(metin: str) -> str:
     """Türkçe İ/I karakterlerini arama için ASCII i'ye yaklaştırır ve stilize Unicode'u sadeleştirir."""
 
-    metin = unicodedata.normalize("NFKC", metin)
+    metin = metin_normalize(metin)
     return metin.replace("İ", "i").replace("I", "i").lower().replace("i̇", "i")
 
 
