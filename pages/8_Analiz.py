@@ -14,7 +14,7 @@ import streamlit as st
 
 import db
 from config import KVKK_UYARISI
-from modules import analyzer, quality, ui
+from modules import analyzer, kalite_paneli, quality, ui
 
 ui.tema_uygula()
 st.title(ui.t("Analiz", "Analytics & Signal Health"))
@@ -442,15 +442,22 @@ st.caption(
 st.divider()
 st.subheader(ui.t("v2 Sinyal Sağlığı & Kalite Paneli", "v2 Signal Health & Quality Dashboard"))
 saglik = quality.sinyal_saglik_ozeti()
-s1, s2, s3, s4, s5 = st.columns(5)
-s1.metric("Pass 1", saglik["pass1"])
-s2.metric("Pass 2", saglik["pass2"])
-s3.metric("Pass 3 Uzman", saglik["pass3"])
-s4.metric("Çelişkili", f"{saglik['celiskili_sayisi']} (%{saglik['celiski_orani']*100:.1f})")
-s5.metric("Ground Truth", saglik["ground_truth_sayisi"])
-st.caption(
-    f"Bot Şüphesi: {saglik['bot_sayisi']} · Boş Profil: {saglik['bos_profil_sayisi']} · "
-    f"İnceleme Kuyruğu: {saglik['inceleme_kuyrugu']}"
+saglik_sekmesi, kalite_sekmesi = st.tabs(
+    [ui.t("Sinyal Sağlığı", "Signal Health"), ui.t("Kalite", "Quality")]
 )
+with saglik_sekmesi:
+    s1, s2, s3, s4, s5 = st.columns(5)
+    s1.metric("Pass 1", saglik["pass1"])
+    s2.metric("Pass 2", saglik["pass2"])
+    s3.metric("Pass 3 Uzman", saglik["pass3"])
+    s4.metric("Çelişkili", f"{saglik['celiskili_sayisi']} (%{saglik['celiski_orani']*100:.1f})")
+    s5.metric("Ground Truth", saglik["ground_truth_sayisi"])
+    st.caption(
+        f"Bot Şüphesi: {saglik['bot_sayisi']} · Boş Profil: {saglik['bos_profil_sayisi']} · "
+        f"Değerlendirilen: {saglik['degerlendirilen']} · "
+        f"İnceleme Kuyruğu: {saglik['inceleme_kuyrugu']}"
+    )
+with kalite_sekmesi:
+    kalite_paneli.ciz()
 
 st.warning(KVKK_UYARISI)

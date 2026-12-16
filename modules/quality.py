@@ -96,7 +96,7 @@ def _rastgele_rakam_sayisi(metin: str) -> int:
 
 
 def guven_etiketi(skor: float) -> str:
-    """Kalibre edilmiş güven skorunu insan-okur etikete çevirir."""
+    """Eşiklenmiş güven skorunu insan-okur etikete çevirir (kalibrasyon henüz yok)."""
 
     s = float(skor or 0.0)
     if s >= 0.85:
@@ -258,37 +258,16 @@ def celiski_matrisi_hesapla(sinyaller: dict[str, dict[str, Any]]) -> dict[str, A
 
 
 def sinyal_saglik_ozeti() -> dict[str, Any]:
-    """Analiz sayfası için sinyal sağlığı, çelişki ve ground truth metriklerini döner."""
+    """Analiz sayfası için sinyal sağlığı ve çelişki sayaçlarını döner.
 
-    kullanicilar = db.kullanici_listele()
-    siniflandirilan = [k for k in kullanicilar if k.get("vlm_ts") or k.get("pass1_ts")]
-    celiskili = [
-        k
-        for k in siniflandirilan
-        if round(float(k.get("celiski_skoru") or 0), 3) >= config.CELISKI_ESIK
-    ]
-    bos_profiller = [k for k in siniflandirilan if k.get("hesap_tipi") == "bos_profil"]
-    botlar = [
-        k
-        for k in siniflandirilan
-        if k.get("hesap_tipi") != "bos_profil"
-        and (float(k.get("bot_skoru") or 0) >= 0.60 or k.get("hesap_tipi") == "bot_supheli")
-    ]
-    pass1 = sum(1 for k in kullanicilar if k.get("pass1_ts"))
-    pass2 = sum(1 for k in kullanicilar if k.get("pass2_ts"))
-    pass3 = sum(1 for k in kullanicilar if k.get("pass3_ts"))
-    ground_truth = db.ground_truth_listele()
+    Sayaçlar `db.sinyal_sayaclari()` ile tek SQL sorgusunda hesaplanır; tüm
+    kullanıcı tablosu belleğe çekilmez. `celiski_orani` paydası erken çıkış ve
+    `bos_profil` kayıtlarını hariç tutar.
+    """
 
+    sayaclar = db.sinyal_sayaclari()
+    degerlendirilen = sayaclar["degerlendirilen"]
     return {
-        "toplam_kullanici": len(kullanicilar),
-        "siniflandirilan": len(siniflandirilan),
-        "celiskili_sayisi": len(celiskili),
-        "celiski_orani": round(len(celiskili) / max(1, len(siniflandirilan)), 3),
-        "bot_sayisi": len(botlar),
-        "bos_profil_sayisi": len(bos_profiller),
-        "pass1": pass1,
-        "pass2": pass2,
-        "pass3": pass3,
-        "ground_truth_sayisi": len(ground_truth),
-        "inceleme_kuyrugu": len(db.inceleme_kuyrugu_listele()),
+        **sayaclar,
+        "celiski_orani": round(sayaclar["celiskili_sayisi"] / max(1, degerlendirilen), 3),
     }

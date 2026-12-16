@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from config import VLM_CACHE_SAAT
+from config import CELISKI_ESIK, VLM_CACHE_SAAT
 from modules import profil
 
 KULLANICI_KOLONLARI = {
@@ -1827,17 +1827,73 @@ def liker_oncelikli_listele(limit: int = 200) -> list[dict[str, Any]]:
         )
 
 
+_SINIFLANDIRILDI_SQL = (
+    "((vlm_ts IS NOT NULL AND TRIM(vlm_ts) != '') "
+    "OR (pass1_ts IS NOT NULL AND TRIM(pass1_ts) != ''))"
+)
+_ERKEN_CIKIS_SQL = (
+    "(COALESCE(on_eleme, 0) = 1 "
+    "OR COALESCE(siniflandirma_gerekcesi, '') LIKE 'Ön eleme%')"
+)
+_DEGERLENDIRILEN_SQL = (
+    f"({_SINIFLANDIRILDI_SQL} AND NOT {_ERKEN_CIKIS_SQL} "
+    "AND COALESCE(hesap_tipi, '') != 'bos_profil')"
+)
+
+
+def sinyal_sayaclari() -> dict[str, int]:
+    """Sinyal sağlığı sayaçlarını tek SQL sorgusuyla döner.
+
+    `celiskili_sayisi` ve `degerlendirilen`; erken çıkış (ön eleme) ve
+    `bos_profil` kayıtlarını hariç tutar. `bot_sayisi` boş profilleri saymaz.
+    """
+
+    with _islem() as conn:
+        row = conn.execute(
+            f"""
+            SELECT
+                COUNT(*) AS toplam_kullanici,
+                SUM(CASE WHEN {_SINIFLANDIRILDI_SQL} THEN 1 ELSE 0 END) AS siniflandirilan,
+                SUM(CASE WHEN {_DEGERLENDIRILEN_SQL} THEN 1 ELSE 0 END) AS degerlendirilen,
+                SUM(CASE WHEN {_DEGERLENDIRILEN_SQL}
+                          AND ROUND(COALESCE(celiski_skoru, 0), 3) >= {float(CELISKI_ESIK)}
+                    THEN 1 ELSE 0 END) AS celiskili_sayisi,
+                SUM(CASE WHEN {_SINIFLANDIRILDI_SQL}
+                          AND COALESCE(hesap_tipi, '') != 'bos_profil'
+                          AND (COALESCE(bot_skoru, 0) >= 0.60 OR hesap_tipi = 'bot_supheli')
+                    THEN 1 ELSE 0 END) AS bot_sayisi,
+                SUM(CASE WHEN {_SINIFLANDIRILDI_SQL} AND hesap_tipi = 'bos_profil'
+                    THEN 1 ELSE 0 END) AS bos_profil_sayisi,
+                SUM(CASE WHEN pass1_ts IS NOT NULL AND TRIM(pass1_ts) != '' THEN 1 ELSE 0 END) AS pass1,
+                SUM(CASE WHEN pass2_ts IS NOT NULL AND TRIM(pass2_ts) != '' THEN 1 ELSE 0 END) AS pass2,
+                SUM(CASE WHEN pass3_ts IS NOT NULL AND TRIM(pass3_ts) != '' THEN 1 ELSE 0 END) AS pass3,
+                SUM(CASE WHEN manuel_ts IS NOT NULL AND TRIM(manuel_ts) != '' THEN 1 ELSE 0 END) AS ground_truth_sayisi,
+                SUM(CASE WHEN (manuel_ts IS NULL OR TRIM(manuel_ts) = '')
+                          AND (
+                              ROUND(COALESCE(celiski_skoru, 0), 3) >= {float(CELISKI_ESIK)}
+                              OR vlm_cinsiyet = 'belirsiz'
+                              OR hesap_tipi = 'belirsiz'
+                              OR (vlm_ts IS NOT NULL AND TRIM(vlm_ts) != ''
+                                  AND COALESCE(vlm_cinsiyet_guven, 0) < 0.60)
+                          )
+                    THEN 1 ELSE 0 END) AS inceleme_kuyrugu
+            FROM kullanicilar
+            """
+        ).fetchone()
+    return {anahtar: int(row[anahtar] or 0) for anahtar in row.keys()}
+
+
 def inceleme_kuyrugu_listele() -> list[dict[str, Any]]:
     """Belirsiz veya çelişkili profilleri manuel inceleme kuyruğu için döner."""
 
     with _islem() as conn:
         return _liste(
             conn.execute(
-                """
+                f"""
                 SELECT * FROM kullanicilar
                 WHERE (manuel_ts IS NULL OR manuel_ts = '')
                   AND (
-                    ROUND(COALESCE(celiski_skoru, 0), 3) >= 0.30
+                    ROUND(COALESCE(celiski_skoru, 0), 3) >= {float(CELISKI_ESIK)}
                     OR vlm_cinsiyet = 'belirsiz'
                     OR hesap_tipi = 'belirsiz'
                     OR (vlm_ts IS NOT NULL AND COALESCE(vlm_cinsiyet_guven, 0) < 0.60)
@@ -1848,13 +1904,37 @@ def inceleme_kuyrugu_listele() -> list[dict[str, Any]]:
         )
 
 
+def bot_oneleme_ornekleri(limit: int = 50) -> list[dict[str, Any]]:
+    """Etiketlenmemiş bot ön eleme kararlarından rastgele örnek döner."""
+
+    with _islem() as conn:
+        return _liste(
+            conn.execute(
+                f"""
+                SELECT * FROM kullanicilar
+                WHERE (manuel_ts IS NULL OR TRIM(manuel_ts) = '')
+                  AND COALESCE(hesap_tipi, '') = 'bot_supheli'
+                  AND {_ERKEN_CIKIS_SQL}
+                ORDER BY RANDOM()
+                LIMIT ?
+                """,
+                (max(0, int(limit)),),
+            ).fetchall()
+        )
+
+
 def ground_truth_kaydet(
     username: str,
     etiket: str,
     hesap_tipi: str,
     not_metni: str = "",
 ) -> None:
-    """Manuel inceleme kuyruğundan gelen ground truth etiketini kaydeder."""
+    """Manuel inceleme kuyruğundan gelen ground truth etiketini kaydeder.
+
+    Model tahminleri (`hesap_tipi`, `vlm_cinsiyet`) korunur; kalite metrikleri
+    tahmin ile ground truth'u karşılaştırabilsin diye gerçek etiket yalnızca
+    `manuel_*` kolonlarına yazılır.
+    """
 
     kullanici_upsert(
         {
@@ -1864,8 +1944,6 @@ def ground_truth_kaydet(
             "manuel_not": not_metni,
             "manuel_ts": utc_simdi(),
             "uzman_onay": 1,
-            "vlm_cinsiyet": etiket if etiket in ("kadin", "erkek", "belirsiz") else None,
-            "hesap_tipi": hesap_tipi,
         }
     )
 
