@@ -6,6 +6,7 @@ import json
 from collections import Counter
 from typing import Any
 
+import config
 import db
 from modules import bio_parser, location_engine
 
@@ -58,7 +59,7 @@ def anlati_uret(username: str, kaydet: bool = True) -> dict[str, Any]:
     sehir_bilgi = konum.get("sehir") or {}
     semt_bilgi = konum.get("semt") or {}
     sehir_gosterim = sehir_bilgi.get("deger") or kullanici.get("sehir") or "belirsiz"
-    if semt_bilgi.get("deger") and sehir_gosterim != "belirsiz":
+    if getattr(config, "SEMT_CIKARIMI", False) and semt_bilgi.get("deger") and sehir_gosterim != "belirsiz":
         sehir_gosterim = f"{sehir_gosterim}, {semt_bilgi['deger']}"
 
     demografi = {
@@ -129,7 +130,7 @@ def anlati_uret(username: str, kaydet: bool = True) -> dict[str, Any]:
         parcalar.append(f"{', '.join(birlesik_ilgi[:3])} odaklı")
     parcalar.append(f"hesap tipi '{demografi['hesap_tipi']}' olan profil.")
     kisisel_not = " ".join(parcalar)
-    if kullanici.get("vlm_kisisel_not"):
+    if getattr(config, "KISISEL_NOT", False) and kullanici.get("vlm_kisisel_not"):
         kisisel_not += f" VLM notu: {kullanici['vlm_kisisel_not']}"
 
     spekulasyonlar: list[str] = []

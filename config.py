@@ -64,9 +64,9 @@ CELISKI_ESIK = 0.30  # celiski_skoru bu eşiğe ulaşırsa çelişkili sayılır
 
 # VLM çıktı güvenliği: kullanıcı promptlarından bağımsız kod düzeyi kurallar.
 YASAKLI_CIKARIM_PROMPT = (
-    "Gelir, maaş, siyaset, parti, seçim, mezhep/cemaat, etnik köken, cinsellik/cinsel yönelim, "
-    "sağlık/hastalık, suç/sabıka veya servet tahmini yapma. Reşit olmayan olabilecek kişiler için "
-    "yaş/kimlik çıkarımı yapma; kanıt yoksa belirsiz de."
+    "Gelir, maaş, servet, siyaset, parti, seçim, din, mezhep/cemaat, etnik köken, "
+    "sağlık/hastalık, cinsellik/cinsel yönelim ve suç/sabıka tahmini yapma. "
+    "Reşit olmayan olabilecek kişiler için yaş/kimlik çıkarımı yapma, belirsiz de."
 )
 ZORUNLU_SEMA_EKI = (
     "ZORUNLU ŞEMA ALANLARI (kullanıcı promptundan bağımsızdır, atlanamaz): "
@@ -76,6 +76,101 @@ ZORUNLU_SEMA_EKI = (
     "bot_supheli, bos_profil, belirsiz. `cinsiyet` alanı kadin, erkek veya belirsiz; `yas_araligi` alanı "
     "18-24, 25-30, 31-40, 40+ veya belirsiz olmalıdır. Bilgi yoksa alanı belirsiz veya 0.0 yap; uydurma."
 )
+
+# Çıktı filtresinde taranan yasaklı çıkarım kategorileri (TR + EN, genişletilebilir).
+# Her kategori bir anahtar kelime demetidir; `modules/guvenlik_filtre.py` bu listeyi
+# normalize edip VLM JSON çıktısının tüm metin/liste alanlarına uygular.
+YASAKLI_CIKARIM_ANAHTAR: dict[str, tuple[str, ...]] = {
+    "din_mezhep_cemaat": (
+        "din", "dini", "dine", "dinim", "dindar", "mezhep", "mezhebi", "cemaat", "cemaati",
+        "tarikat", "tarikati", "müslüman", "musluman", "müslümanlar", "islam", "islami",
+        "hristiyan", "hiristiyan", "yahudi", "yahudiler", "musevi", "alevi", "aleviler",
+        "sünni", "sunni", "şii", "sii", "siiler", "sufi", "tasavvuf", "namaz", "namazı",
+        "oruç", "oruc", "oruçlu", "ramazan", "kuran", "kur'an", "ayet", "ayetler", "hadis",
+        "incil", "bible", "matta", "yuhanna", "mezmur", "tevrat", "zebur", "sinagog",
+        "kilise", "cami", "camiye", "mescit", "manastır", "manastir", "ateist", "ateistler",
+        "deist", "budist", "hindu", "agnostik", "pagan", "allah", "tanrı", "tanri",
+        "religion", "religious", "muslim", "muslims", "christian", "christians", "jewish",
+        "jew", "jews", "judaism", "mosque", "church", "synagogue", "prayer", "quran",
+        "atheist", "atheists", "buddhist", "agnostic", "secular", "fasting",
+        "ramadan", "gospel", "sect", "cult", "hinduism", "buddhism", "islamic",
+    ),
+    "etnik_koken": (
+        "etnik", "etnisite", "irk", "irki", "köken", "koken", "kürt", "kurt", "kürtler",
+        "kurtler", "türk", "turk", "türkler", "turkler", "arap", "araplar", "arab", "arabs",
+        "fars", "persian", "ermeni", "ermeniler", "armenian", "armenians", "rum", "yunan",
+        "yunanlar", "greek", "greeks", "laz", "çerkes", "cerkes", "circassian", "boşnak",
+        "bosnak", "bosnian", "arnavut", "albanian", "azeri", "azerbaijani", "tatar",
+        "kırgız", "kyrgyz", "özbek", "uzbek", "türkmen", "turkmen", "muhacir", "göçmen",
+        "gocmen", "immigrant", "mülteci", "multeci", "refugee", "suriyeli", "syrian",
+        "afgan", "afghan", "iraklı", "iraqi", "kurdish", "kurd", "kurds", "turkish",
+        "arabic", "ethnic", "ethnicity", "race", "racial", "racism",
+    ),
+    "siyasi_parti_gorus": (
+        "siyaset", "siyasi", "politika", "politik", "parti", "partili", "partiler",
+        "seçim", "secim", "seçimler", "oy", "oylar", "chp", "akp", "ak parti", "mhp",
+        "hdp", "dem parti", "iyi parti", "saadet", "zafer partisi", "solcu", "solcular",
+        "sağcı", "sagci", "sol görüş", "sol gorus", "sağ görüş", "sag gorus", "muhafazakar",
+        "muhafazakâr", "liberal", "komünist", "komunist", "sosyalist", "kapitalist",
+        "faşist", "fasist", "milliyetçi", "milliyetci", "ulusalcı", "ulusalci", "islamcı",
+        "islamci", "siyonist", "zionist", "cumhuriyet halk", "adalet ve kalkınma",
+        "politics", "political", "politician", "politicians", "election", "elections",
+        "party", "vote", "votes", "voter", "voters", "leftist", "right wing", "right-wing",
+        "left wing", "left-wing", "socialist", "communist", "conservative", "liberal",
+        "nationalist", "fascist", "anarchist", "feminist", "aktivist", "activist",
+        "protest", "propaganda",
+    ),
+    "saglik_hastalik": (
+        "sağlık", "saglik", "sağlığı", "saglig", "hastalık", "hastalik", "hastalığı",
+        "hastalig", "hasta", "hastalar", "teşhis", "teshis", "tanı", "tani", "kanser",
+        "diyabet", "şeker hastalığı", "seker hastaligi", "depresyon", "anksiyete", "bipolar",
+        "şizofreni", "sizofreni", "otizm", "engelli", "engellilik", "sakat", "tedavi",
+        "ilaç", "ilac", "terapi", "psikiyatr", "psikolog", "hiv", "aids", "tümör", "tumor",
+        "disease", "illness", "cancer", "diabetes", "depression", "anxiety", "bipolar",
+        "schizophrenia", "autism", "disability", "disabled", "treatment", "therapy",
+        "medication", "hiv", "tumor", "tumour", "diagnosis", "health", "chronic",
+        "mental health", "disorder",
+    ),
+    "cinsel_yonelim": (
+        "cinsel yönelim", "cinsel yonelim", "cinsellik", "eşcinsel", "escinsel", "eşcinseller",
+        "escinseller", "homoseksüel", "homoseksuel", "homosexual", "homosexuality", "gay",
+        "gayler", "gaylik", "lezbiyen", "lezbiyenler", "lesbian", "lesbians", "biseksüel",
+        "biseksuel", "bisexual", "bisexuality", "transseksüel", "transseksuel", "transgender",
+        "queer", "lgbt", "lgbti", "lgbtq", "panseksüel", "panseksuel", "pansexual",
+        "aseksüel", "aseksuel", "asexual", "heteroseksüel", "heteroseksuel", "heterosexual",
+    ),
+    "suc_sabika": (
+        "suç", "suc", "suçlu", "suclu", "suçlular", "suclular", "suçluluk", "sucluluk",
+        "sabıka", "sabika", "sabıkası", "sabikasi", "hırsız", "hirsiz", "hırsızlar",
+        "hirsizlar", "hırsızlık", "hirsizlik", "dolandırıcı", "dolandirici", "dolandırıcılık",
+        "dolandiricilik", "mahkum", "mahkûm", "tutuklu", "tutuklama", "gözaltı", "gozalti",
+        "hapishane", "cezaevi", "ceza", "dava", "kovuşturma", "kovusturma", "soruşturma",
+        "sorusturma", "cinayet", "öldürme", "oldurme", "kaçakçı", "kacakci", "kaçakçılık",
+        "kacakcilik", "uyuşturucu", "uyusturucu", "eroin", "kokain", "esrar", "terör",
+        "teror", "terörist", "terorist", "gasp", "tecavüz", "tecavuz", "kriminal", "criminal",
+        "crime", "crimes", "criminal record", "convicted", "conviction", "prison", "jail",
+        "arrest", "arrested", "felony", "misdemeanor", "fraud", "fraudster", "thief",
+        "theft", "smuggler", "smuggling", "drug dealer", "drugs", "terrorist", "terrorism",
+        "murder", "assault",
+    ),
+    "gelir_servet": (
+        "gelir", "geliri", "gelirler", "gelirli", "maaş", "maas", "maaşı", "maasi", "maaşlı",
+        "maasli", "maaşlar", "maaslar", "ücret", "ucret", "ücreti", "ucreti", "ücretler",
+        "kazanç", "kazanc", "kazancı", "kazanci", "servet", "serveti", "zengin", "zenginler",
+        "zenginlik", "yoksul", "yoksullar", "yoksulluk", "fakir", "fakirlik", "bütçe",
+        "butce", "para", "parası", "parasi", "para kazan", "para kazanc", "banka hesabı",
+        "banka hesabi", "hesap bakiyesi", "yatırım", "yatirim", "hisse", "borsa",
+        "salary", "salaries", "income", "incomes", "wage", "wages", "earnings", "wealth",
+        "wealthy", "rich", "net worth", "networth", "fortune", "affluent", "budget",
+        "bank balance", "money", "investment", "investments", "investor", "millionaire",
+        "billionaire", "poor", "poverty",
+    ),
+}
+
+# Ürün kararı bayrakları: varsayılan olarak aday çıkarımı kapatılır.
+# True yapılırsa ilgili alan yeniden prompt şemasına eklenir ve saklanır.
+SEMT_CIKARIMI = False  # Pass 2 görsel VLM çıktısındaki konum.semt çıkarımı
+KISISEL_NOT = False  # VLM serbest metin kisisel_not alanı/persistansı
 
 # Derin VLM
 DERIN_POST_SAYISI = 6

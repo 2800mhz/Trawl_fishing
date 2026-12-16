@@ -9,10 +9,20 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+import config
 import db
 import ig_client
 from config import KVKK_UYARISI, TEMEL_POST_SAYISI
-from modules import bio_parser, classifier_v2, interpreter, location_engine, quality, ui, vlm_analyzer
+from modules import (
+    bio_parser,
+    classifier_v2,
+    guvenlik_filtre,
+    interpreter,
+    location_engine,
+    quality,
+    ui,
+    vlm_analyzer,
+)
 
 ui.tema_uygula()
 st.title(ui.t("Profil Detay", "Profile Intelligence"))
@@ -180,9 +190,10 @@ if konum_v2:
     u_b = konum_v2.get("ulke") or {}
     konum_ozet = (
         f"Ülke: <b>{u_b.get('deger', '-')}</b> · "
-        f"Şehir: <b>{s_b.get('deger') or '-'}</b> (güven: {s_b.get('guven', 0):.2f}) · "
-        f"Semt: <b>{sem_b.get('deger') or '-'}</b>"
+        f"Şehir: <b>{s_b.get('deger') or '-'}</b> (güven: {s_b.get('guven', 0):.2f})"
     )
+    if getattr(config, "SEMT_CIKARIMI", False):
+        konum_ozet += f" · Semt: <b>{sem_b.get('deger') or '-'}</b>"
     if konum_v2.get("yurt_disi_suphesi"):
         konum_ozet += " · <i>Yurt dışı şüphesi</i>"
     if konum_v2.get("celiski"):
@@ -210,7 +221,8 @@ with v1:
     st.write("**Meslek ipuçları:**", ", ".join(str(x) for x in _json_liste(kullanici.get("vlm_meslek_ipuclari"))) or "yok")
 with v2:
     st.write("**Bio analizi:**", kullanici.get("vlm_bio_analiz") or "-")
-    st.write("**Kişisel not:**", kullanici.get("vlm_kisisel_not") or "-")
+    if getattr(config, "KISISEL_NOT", False):
+        st.write("**Kişisel not:**", kullanici.get("vlm_kisisel_not") or "-")
 
 if st.button("Yeniden sınıflandır (kalibreli VLM)"):
     try:
@@ -230,7 +242,7 @@ st.divider()
 
 # ------------------------------ 3. Bio Varlıkları & Araştırma ------------------------------
 st.subheader("3. Bio İstihbarat & Entity Araştırması")
-bio_varliklar = _json_obje(kullanici.get("bio_varliklar"))
+bio_varliklar = guvenlik_filtre.miras_hassas_temizle(_json_obje(kullanici.get("bio_varliklar")))
 if not bio_varliklar:
     bio_varliklar = bio_parser.parse_detayli(kullanici.get("bio"), external_url=kullanici.get("external_url"))
 
@@ -251,12 +263,11 @@ with b2:
     linkler = [f"{l['platform']}: {l['url']}" for l in bio_varliklar.get("linkler", [])]
     handlelar = [f"{h['platform']}: {h['handle']}" for h in bio_varliklar.get("platform_handlelari", [])]
     st.write("**Etiketli Profiller (@mention):**", ", ".join(mentions) or "-")
-    st.write("**Dini / Manevi Referanslar:**", ", ".join(bio_varliklar.get("dini_referanslar", [])) or "-")
     st.write("**Alıntı / Replik Adayları:**", " | ".join(bio_varliklar.get("alinti_adaylari", [])) or "-")
     st.write("**Harici Link / Handle:**", ", ".join(linkler + handlelar) or "-")
 
-bio_arastirma = _json_obje(kullanici.get("bio_arastirma"))
-if bio_arastirma and any(bio_arastirma.get(k) for k in ("dini_bulgular", "alinti_bulgular", "bilinmeyen_kisaltmalar", "mention_profilleri", "link_ozetleri")):
+bio_arastirma = guvenlik_filtre.miras_hassas_temizle(_json_obje(kullanici.get("bio_arastirma")))
+if bio_arastirma and any(bio_arastirma.get(k) for k in ("alinti_bulgular", "bilinmeyen_kisaltmalar", "mention_profilleri", "link_ozetleri")):
     with st.expander("Web, @mention ve Link Araştırma Bulguları", expanded=False):
         st.json(bio_arastirma)
 
@@ -281,14 +292,14 @@ if rapor_col1.button("Bio Araştır & Kapsamlı Rapor Üret", type="primary"):
         except Exception as exc:
             st.error(f"Rapor üretimi başarısız: {exc}")
 
-osint_rapor = _json_obje(kullanici.get("osint_rapor"))
+osint_rapor = guvenlik_filtre.miras_hassas_temizle(_json_obje(kullanici.get("osint_rapor")))
 if osint_rapor:
     st.caption(f"Rapor tarihi: {db.lokal_zaman(kullanici.get('osint_rapor_ts')) or '-'}")
     bolumler_rapor = [
         ("Özet Profil", "ozet_profil"),
         ("Kimlik & Gerçeklik Değerlendirmesi", "kimlik_ve_gerceklik"),
         ("Eğitim, Meslek & Konum", "egitim_meslek_konum"),
-        ("Kültürel, İnanç & Replik/Alıntı Sinyalleri", "kulturel_ve_inanc_sinyalleri"),
+        ("Kültürel & Replik/Alıntı Sinyalleri", "kulturel_sinyaller"),
         ("Sosyal Ağ (@mention) & Harici Linkler", "sosyal_ag_ve_linkler"),
         ("Psikografik & Davranışsal Profil", "psikografik_profil"),
         ("Kanıt Zinciri & Güven Notu", "kanit_guven_notu"),
@@ -391,7 +402,8 @@ with d1:
     st.write("**Mekan tipleri:**", ", ".join(str(x) for x in _json_liste(kullanici.get("derin_vlm_mekan_tipleri"))) or "yok")
 with d2:
     st.write("**Marka ipuçları:**", ", ".join(str(x) for x in _json_liste(kullanici.get("derin_vlm_marka_ipuclari"))) or "yok")
-    st.write("**Kişisel not:**", kullanici.get("derin_vlm_kisisel_not") or "")
+    if getattr(config, "KISISEL_NOT", False):
+        st.write("**Kişisel not:**", kullanici.get("derin_vlm_kisisel_not") or "")
     st.caption(f"Derin VLM tarihi: {db.lokal_zaman(kullanici.get('derin_vlm_ts'))}")
 
 if st.button("Derin analizi yenile"):

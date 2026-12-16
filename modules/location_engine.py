@@ -7,6 +7,7 @@ import re
 from collections import Counter, defaultdict
 from typing import Any
 
+import config
 import db
 from modules import bio_parser
 
@@ -191,10 +192,13 @@ def analiz_et(username: str, kaydet: bool = True) -> dict[str, Any]:
         _oy_ekle("hashtag", top_h_sehir, None, 0.60, f"#{top_h_sehir} ×{h_sayi}")
 
     # KATMAN 5 — Görsel VLM (post_gorsel_vlm / derin_vlm_mekan_tipleri)
+    # P2-1: SEMT_CIKARIMI kapalıyken VLM semt oyu kullanılmaz; şehir düzeyi kalır.
     post_vlm = _json_yukle(kullanici.get("post_gorsel_vlm"), {})
     vlm_konum = post_vlm.get("konum") if isinstance(post_vlm, dict) else {}
     vlm_sehir = _sehir_normalize((vlm_konum or {}).get("sehir")) if isinstance(vlm_konum, dict) else None
     vlm_semt = _semt_normalize((vlm_konum or {}).get("semt")) if isinstance(vlm_konum, dict) else None
+    if not getattr(config, "SEMT_CIKARIMI", False):
+        vlm_semt = None
     if vlm_sehir:
         _oy_ekle("gorsel_vlm", vlm_sehir, vlm_semt, 0.50, f"VLM mekan/landmark: {vlm_sehir}")
 

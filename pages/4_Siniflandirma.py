@@ -9,6 +9,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
+import config
 import db
 from config import (
     CELISKI_ESIK,
@@ -56,7 +57,9 @@ def _tablo_satirlari(kullanicilar: list[dict[str, Any]]) -> list[dict[str, Any]]
                 "pass": (
                     "P3" if k.get("pass3_ts") else ("P2" if k.get("pass2_ts") else ("P1" if k.get("pass1_ts") else "-"))
                 ),
-                "gerekçe": (k.get("siniflandirma_gerekcesi") or k.get("vlm_kisisel_not") or "")[:90],
+                "gerekçe": (
+                    (k.get("siniflandirma_gerekcesi") or (k.get("vlm_kisisel_not") if getattr(config, "KISISEL_NOT", False) else "") or "")[:90]
+                ),
                 "gizli": bool(k.get("is_private")),
                 "durum": k.get("follow_status") or "yok",
                 "vlm_ts": db.lokal_zaman(k.get("vlm_ts")),

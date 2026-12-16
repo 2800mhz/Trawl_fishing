@@ -19,9 +19,11 @@ import yaml
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+import config
 import db
-from modules import bio_intel, bio_parser, ig_throttle, profil, quality
 from config import (
+    CONFIG_OVERRIDES_PATH,
+    DERIN_POST_SAYISI,
     FAL_KEY_ENV,
     FAL_MODEL_DEFAULT,
     FAL_MODEL_KALITE,
@@ -29,32 +31,39 @@ from config import (
     FAL_RETRY_SAYISI,
     FAL_RETRY_SLEEP,
     FAL_TIMEOUT,
-    CONFIG_OVERRIDES_PATH,
-    DERIN_POST_SAYISI,
     GUNLUK_TOKEN_LIMIT,
     YASAKLI_CIKARIM_PROMPT,
     ZORUNLU_SEMA_EKI,
 )
+from modules import bio_intel, bio_parser, guvenlik_filtre, ig_throttle, profil, quality
 
 # ------------------------------ Varsayılan promptlar ------------------------------
 
-VARSAYILAN_PROMPTLAR = {
-    "temel_system": """Sen deneyimli bir açık kaynak istihbarat (OSINT) profil analistisin. Görevin, kullanıcının profil fotoğrafı, kullanıcı adı, görünen adı, hesap metrikleri ve bio metnini birlikte değerlendirerek GERÇEKÇİ bir insan sınıflandırması ve kapsamlı bio çıkarımı yapmaktır.
+
+def temel_system_sablonu() -> str:
+    """Bayraklara göre Pass 1 temel sistem promptu (`KISISEL_NOT` kapalıyken `kisisel_not` yok)."""
+
+    kisisel_kural = (
+        "- `kisisel_not`: Profilin genel duruşu, iletişim tonu ve kanıt kalitesi hakkında analitik not.\n"
+        if getattr(config, "KISISEL_NOT", False)
+        else ""
+    )
+    kisisel_sema = ',\n  "kisisel_not": "..."' if getattr(config, "KISISEL_NOT", False) else ""
+    return f"""Sen deneyimli bir açık kaynak istihbarat (OSINT) profil analistisin. Görevin, kullanıcının profil fotoğrafı, kullanıcı adı, görünen adı, hesap metrikleri ve bio metnini birlikte değerlendirerek GERÇEKÇİ bir insan sınıflandırması ve kapsamlı bio çıkarımı yapmaktır.
 
 ZORUNLU KURALLAR:
 - Yalnızca geçerli JSON döndür; açıklama, markdown veya kod bloğu ekleme.
-- Gelir, maaş, siyaset, parti, seçim, mezhep, köken, cinsellik, sağlık veya suç tahmini yapma.
+- {YASAKLI_CIKARIM_PROMPT}
 - ÖNCELİKLE hesabın gerçek bir birey mi yoksa işletme/marka, mizah/tema sayfası veya bot/sahte hesap mı olduğunu belirle (`hesap_tipi`). `hesap_tipi_guven` alanında bu karara duyduğun güveni 0.0-1.0 arasında ver.
 - `pp_tipi` alanını dürüstçe seç: profil fotoğrafında net tek insan yüzü yoksa (`nesne_manzara`, `logo_metin`, `cizim_anime`, `bos_varsayilan`) cinsiyet ve yaş güvenini ASLA yüksek (0.80+) verme; kanıt yoksa `belirsiz` ve düşük güven (0.0 - 0.40) ver.
 - `cinsiyet` yalnızca `kadin`, `erkek`, `belirsiz`.
 - `yas_araligi` yalnızca `18-24`, `25-30`, `31-40`, `40+`, `belirsiz`.
 - `siniflandirma_gerekcesi`: Kararı hangi somut görsel ve metinsel kanıtlara dayandırdığını 1-2 cümleyle açıkça yaz.
-- `bio_analiz`: Bio'daki okul/bölüm kısaltmalarını, @mention ilişkilerini, dini/felsefi ayet veya alıntıları, film/kitap repliklerini ve harici linkleri derinlemesine yorumla (sadece 3 kelime yazma).
-- `kisisel_not`: Profilin genel duruşu, iletişim tonu ve kanıt kalitesi hakkında analitik not.
-- Tüm metinler Türkçe olsun.
+- `bio_analiz`: Bio'daki okul/bölüm kısaltmalarını, @mention ilişkilerini, film/kitap repliklerini ve harici linkleri derinlemesine yorumla (sadece 3 kelime yazma).
+{kisisel_kural}- Tüm metinler Türkçe olsun.
 
 JSON şeması:
-{
+{{
   "hesap_tipi": "gercek_kisi | isletme_marka | tema_sayfasi | bot_supheli | bos_profil | belirsiz",
   "hesap_tipi_guven": 0.0,
   "pp_tipi": "tek_kisi_yuz | grup | nesne_manzara | logo_metin | cizim_anime | bos_varsayilan | belirsiz",
@@ -67,9 +76,34 @@ JSON şeması:
   "ilgi_alanlari": ["..."],
   "hayat_tarzi": ["..."],
   "meslek_ipuclari": ["..."],
-  "bio_analiz": "...",
-  "kisisel_not": "..."
-}""",
+  "bio_analiz": "..."{kisisel_sema}
+}}"""
+
+
+def derin_system_sablonu() -> str:
+    """Bayraklara göre derin sistem promptu (`KISISEL_NOT` kapalıyken `kisisel_not` yok)."""
+
+    kisisel_sema = ',\n  "kisisel_not": "..."' if getattr(config, "KISISEL_NOT", False) else ""
+    return f"""Sen derin sosyal medya profil analistisin. Profil fotoğrafı, bio, kullanıcı adı, görünen ad, son paylaşım görselleri ve caption'larını inceliyorsun. Görevin tekrar eden ilgi alanlarını, mekan tiplerini, marka ipuçlarını ve kişisel konumlandırmayı çıkarmak.
+
+ZORUNLU KURALLAR:
+- Yalnızca geçerli JSON döndür; markdown veya açıklama ekleme.
+- {YASAKLI_CIKARIM_PROMPT}
+- Kanıt zayıfsa boş liste veya kısa belirsizlik notu kullan.
+- Marka ipuçları yalnızca görsel/caption içinde açıkça görünen veya yazılan markalar, logolar, ürünler, mekanlar olsun; uydurma.
+- Mekan tipleri kısa Türkçe etiketler olsun: kafe, restoran, plaj, dağ, şehir, ev, stüdyo, konser, spor salonu, alışveriş, seyahat, okul, ofis gibi.
+- İlgi alanları Türkçe olsun.
+
+JSON şeması:
+{{
+  "ilgi_alanlari": ["..."],
+  "mekan_tipleri": ["..."],
+  "marka_ipuclari": ["..."]{kisisel_sema}
+}}"""
+
+
+VARSAYILAN_PROMPTLAR = {
+    "temel_system": temel_system_sablonu(),
     "temel_user": """Profili kanıtlara dayalı değerlendir. Kanıt zayıfsa tahmin uydurma, düşük güven ver.
 
 Görünen ad: {full_name}
@@ -77,23 +111,7 @@ Kullanıcı adı: {username}
 Hesap metrikleri: {hesap_meta}
 Bio: {bio}
 Ayrıştırılmış bio varlıkları: {bio_varliklar}""",
-    "derin_system": """Sen derin sosyal medya profil analistisin. Profil fotoğrafı, bio, kullanıcı adı, görünen ad, son paylaşım görselleri ve caption'larını inceliyorsun. Görevin tekrar eden ilgi alanlarını, mekan tiplerini, marka ipuçlarını ve kişisel konumlandırmayı çıkarmak.
-
-ZORUNLU KURALLAR:
-- Yalnızca geçerli JSON döndür; markdown veya açıklama ekleme.
-- Gelir, siyaset, din, sağlık, köken, cinsellik veya suç tahmini yapma.
-- Kanıt zayıfsa boş liste veya kısa belirsizlik notu kullan.
-- Marka ipuçları yalnızca görsel/caption içinde açıkça görünen veya yazılan markalar, logolar, ürünler, mekanlar olsun; uydurma.
-- Mekan tipleri kısa Türkçe etiketler olsun: kafe, restoran, plaj, dağ, şehir, ev, stüdyo, konser, spor salonu, alışveriş, seyahat, okul, ofis gibi.
-- İlgi alanları ve kişisel not Türkçe olsun.
-
-JSON şeması:
-{
-  "ilgi_alanlari": ["..."],
-  "mekan_tipleri": ["..."],
-  "marka_ipuclari": ["..."],
-  "kisisel_not": "..."
-}""",
+    "derin_system": derin_system_sablonu(),
     "derin_user": """Son paylaşımlar ve profil kanıtlarını birleştirerek derin profil çıkar. Uydurma.
 
 Görünen ad: {full_name}
@@ -419,9 +437,9 @@ def prompt_yukle() -> dict[str, Any]:
     prompt_yolu = profil.prompts_yolu()
     if not prompt_yolu.exists():
         return prompt_kaydet(
-            VARSAYILAN_PROMPTLAR["temel_system"],
+            temel_system_sablonu(),
             VARSAYILAN_PROMPTLAR["temel_user"],
-            VARSAYILAN_PROMPTLAR["derin_system"],
+            derin_system_sablonu(),
             VARSAYILAN_PROMPTLAR["derin_user"],
         )
 
@@ -433,9 +451,9 @@ def prompt_yukle() -> dict[str, Any]:
     # Eski şemadaki (hesap_tipi içermeyen) varsayılan promptu otomatik güncelle
     if "hesap_tipi" not in (veri.get("temel_system") or ""):
         return prompt_kaydet(
-            VARSAYILAN_PROMPTLAR["temel_system"],
+            temel_system_sablonu(),
             VARSAYILAN_PROMPTLAR["temel_user"],
-            veri.get("derin_system") or VARSAYILAN_PROMPTLAR["derin_system"],
+            veri.get("derin_system") or derin_system_sablonu(),
             veri.get("derin_user") or VARSAYILAN_PROMPTLAR["derin_user"],
         )
 
@@ -467,9 +485,9 @@ def prompt_sifirla() -> dict[str, Any]:
     """Varsayılan promptlara döner."""
 
     return prompt_kaydet(
-        VARSAYILAN_PROMPTLAR["temel_system"],
+        temel_system_sablonu(),
         VARSAYILAN_PROMPTLAR["temel_user"],
-        VARSAYILAN_PROMPTLAR["derin_system"],
+        derin_system_sablonu(),
         VARSAYILAN_PROMPTLAR["derin_user"],
     )
 
@@ -478,10 +496,16 @@ def sistem_promptu_etkin(system_prompt: str) -> str:
     """Kullanıcı prompt dosyasından bağımsız zorunlu güvenlik ve şema ekini uygular."""
 
     temel = (system_prompt or "").rstrip()
-    ek = f"{YASAKLI_CIKARIM_PROMPT}\n\n{ZORUNLU_SEMA_EKI}"
-    if temel.endswith(ek):
+    if not temel:
+        return f"{YASAKLI_CIKARIM_PROMPT}\n\n{ZORUNLU_SEMA_EKI}"
+    eksikler: list[str] = []
+    if YASAKLI_CIKARIM_PROMPT not in temel:
+        eksikler.append(YASAKLI_CIKARIM_PROMPT)
+    if ZORUNLU_SEMA_EKI not in temel:
+        eksikler.append(ZORUNLU_SEMA_EKI)
+    if not eksikler:
         return temel
-    return f"{temel}\n\n{ek}" if temel else ek
+    return f"{temel}\n\n" + "\n\n".join(eksikler)
 
 
 def prompt_hash_hesapla(system_prompt: str, ek_baglam: str = "") -> str:
@@ -704,9 +728,12 @@ def _temel_dogrula(metin: str) -> VLMOutput:
     try:
         veri = _json_cikar(metin)
         if isinstance(veri, dict):
+            veri = guvenlik_filtre.filtrele(veri)
             veri.setdefault("hesap_tipi_guven", 0.0)
             veri.setdefault("cinsiyet_guven", 0)
             veri.setdefault("yas_guven", 0)
+            if not getattr(config, "KISISEL_NOT", False):
+                veri.pop("kisisel_not", None)
         return VLMOutput.model_validate(veri)
     except (VLMParseError, ValidationError, TypeError, ValueError) as exc:
         raise VLMParseError(str(exc)) from exc
@@ -715,12 +742,17 @@ def _temel_dogrula(metin: str) -> VLMOutput:
 def _derin_dogrula(metin: str) -> VLMDerinOutput:
     try:
         veri = _json_cikar(metin)
+        if isinstance(veri, dict):
+            veri = guvenlik_filtre.filtrele(veri)
+            if not getattr(config, "KISISEL_NOT", False):
+                veri.pop("kisisel_not", None)
         return VLMDerinOutput.model_validate(veri)
     except (VLMParseError, ValidationError, TypeError, ValueError) as exc:
         raise VLMParseError(str(exc)) from exc
 
 
 def _belirsiz_temel(ham_json: str, mesaj: str = "JSON ayrıştırılamadı.") -> VLMOutput:
+    not_mesaji = mesaj if getattr(config, "KISISEL_NOT", False) else ""
     return VLMOutput(
         cinsiyet="belirsiz",
         cinsiyet_guven=0,
@@ -730,7 +762,7 @@ def _belirsiz_temel(ham_json: str, mesaj: str = "JSON ayrıştırılamadı.") ->
         hayat_tarzi=[],
         meslek_ipuclari=[],
         bio_analiz="",
-        kisisel_not=mesaj,
+        kisisel_not=not_mesaji,
     )
 
 
@@ -843,7 +875,9 @@ def _parcali_json_birlestir(outputs: list[str]) -> str:
     if all(isinstance(p, dict) for p in json_parcalari):
         birlesik: dict[str, Any] = {}
         liste_alanlari = {"ilgi_alanlari", "mekan_tipleri", "marka_ipuclari", "hayat_tarzi", "meslek_ipuclari"}
-        not_alanlari = {"kisisel_not", "bio_analiz"}
+        not_alanlari = {"bio_analiz"}
+        if getattr(config, "KISISEL_NOT", False):
+            not_alanlari = {"kisisel_not", "bio_analiz"}
         for parca in json_parcalari:
             for key, value in parca.items():
                 if key in liste_alanlari and isinstance(value, list):
@@ -856,6 +890,7 @@ def _parcali_json_birlestir(outputs: list[str]) -> str:
                     birlesik[key] = f"{mevcut} {value}".strip() if mevcut else value
                 elif key not in birlesik:
                     birlesik[key] = value
+        birlesik = guvenlik_filtre.filtrele(birlesik)
         return json.dumps(birlesik, ensure_ascii=False)
     return "\n".join(outputs)
 
@@ -1069,6 +1104,9 @@ def temel_analiz(client: Any | None, username: str, model: str | None = None, fo
         if cache and cache.get("sonuc"):
             onbellek = cache["sonuc"]
             if isinstance(onbellek, dict):
+                onbellek = guvenlik_filtre.filtrele(dict(onbellek))
+                if not getattr(config, "KISISEL_NOT", False):
+                    onbellek.pop("kisisel_not", None)
                 izleme_hash = onbellek.get("prompt_hash") or prompt_hash
                 izleme_model = onbellek.get("model") or model
                 onbellek["prompt_hash"] = izleme_hash
@@ -1166,46 +1204,49 @@ def temel_analiz(client: Any | None, username: str, model: str | None = None, fo
     sonuc_dict.update(kalibreli)
     sonuc_dict["prompt_hash"] = prompt_hash
     sonuc_dict["model"] = model
+    sonuc_dict = guvenlik_filtre.filtrele(sonuc_dict)
+    if not getattr(config, "KISISEL_NOT", False):
+        sonuc_dict.pop("kisisel_not", None)
 
     ham_json = "\n\n".join(ham_metinler)
     vlm_ts = db.utc_simdi()
 
-    db.kullanici_upsert(
-        {
-            "username": username,
-            "pp_hash": pp_hash,
-            "hesap_tipi": kalibreli["hesap_tipi"],
-            "hesap_tipi_guven": kalibreli["hesap_tipi_guven"],
-            "gerceklik_skoru": kalibreli["gerceklik_skoru"],
-            "pp_tipi": kalibreli["pp_tipi"],
-            "prompt_hash": prompt_hash,
-            "model": model,
-            "siniflandirma_gerekcesi": kalibreli["siniflandirma_gerekcesi"],
-            "vlm_cinsiyet": kalibreli["cinsiyet"],
-            "vlm_cinsiyet_guven": kalibreli["cinsiyet_guven"],
-            "vlm_yas_araligi": kalibreli["yas_araligi"],
-            "vlm_yas_guven": kalibreli["yas_guven"],
-            "vlm_ilgi_alanlari": _liste_json_yaz(sonuc.ilgi_alanlari),
-            "vlm_hayat_tarzi": _liste_json_yaz(sonuc.hayat_tarzi),
-            "vlm_meslek_ipuclari": _liste_json_yaz(sonuc.meslek_ipuclari),
-            "vlm_bio_analiz": sonuc.bio_analiz,
-            "vlm_kisisel_not": sonuc.kisisel_not,
-            "vlm_model": model,
-            "vlm_input_tokens": input_tokens,
-            "vlm_output_tokens": output_tokens,
-            "vlm_ham_json": ham_json,
-            "vlm_ts": vlm_ts,
-            "okul": bio_temel.get("okul") or kullanici.get("okul"),
-            "sehir": bio_temel.get("sehir") or kullanici.get("sehir"),
-            "yas": bio_temel.get("yas") or kullanici.get("yas"),
-            "is_": bio_temel.get("is_") or kullanici.get("is_"),
-            "iliski_durumu": iliski_sig.get("durum") or "belirsiz",
-            "iliski_kaniti": " | ".join(iliski_sig.get("kanitlar") or []),
-            "sehir_kaniti": " | ".join(sehir_sig.get("kanitlar") or []),
-            "bio_varliklar": json.dumps(bio_varliklar, ensure_ascii=False),
-            "follow_status": kullanici.get("follow_status") or "yok",
-        }
-    )
+    upsert_verisi: dict[str, Any] = {
+        "username": username,
+        "pp_hash": pp_hash,
+        "hesap_tipi": kalibreli["hesap_tipi"],
+        "hesap_tipi_guven": kalibreli["hesap_tipi_guven"],
+        "gerceklik_skoru": kalibreli["gerceklik_skoru"],
+        "pp_tipi": kalibreli["pp_tipi"],
+        "prompt_hash": prompt_hash,
+        "model": model,
+        "siniflandirma_gerekcesi": kalibreli["siniflandirma_gerekcesi"],
+        "vlm_cinsiyet": kalibreli["cinsiyet"],
+        "vlm_cinsiyet_guven": kalibreli["cinsiyet_guven"],
+        "vlm_yas_araligi": kalibreli["yas_araligi"],
+        "vlm_yas_guven": kalibreli["yas_guven"],
+        "vlm_ilgi_alanlari": _liste_json_yaz(sonuc.ilgi_alanlari),
+        "vlm_hayat_tarzi": _liste_json_yaz(sonuc.hayat_tarzi),
+        "vlm_meslek_ipuclari": _liste_json_yaz(sonuc.meslek_ipuclari),
+        "vlm_bio_analiz": sonuc.bio_analiz,
+        "vlm_model": model,
+        "vlm_input_tokens": input_tokens,
+        "vlm_output_tokens": output_tokens,
+        "vlm_ham_json": ham_json,
+        "vlm_ts": vlm_ts,
+        "okul": bio_temel.get("okul") or kullanici.get("okul"),
+        "sehir": bio_temel.get("sehir") or kullanici.get("sehir"),
+        "yas": bio_temel.get("yas") or kullanici.get("yas"),
+        "is_": bio_temel.get("is_") or kullanici.get("is_"),
+        "iliski_durumu": iliski_sig.get("durum") or "belirsiz",
+        "iliski_kaniti": " | ".join(iliski_sig.get("kanitlar") or []),
+        "sehir_kaniti": " | ".join(sehir_sig.get("kanitlar") or []),
+        "bio_varliklar": json.dumps(bio_varliklar, ensure_ascii=False),
+        "follow_status": kullanici.get("follow_status") or "yok",
+    }
+    if getattr(config, "KISISEL_NOT", False):
+        upsert_verisi["vlm_kisisel_not"] = sonuc.kisisel_not
+    db.kullanici_upsert(upsert_verisi)
     db.vlm_cache_yaz(cache_key, username, sonuc_dict)
     db.log_yaz("INFO", "vlm", f"Temel analiz tamamlandı: {username} ({kalibreli['hesap_tipi']} / {kalibreli['cinsiyet']}).")
     return sonuc_dict
@@ -1317,12 +1358,17 @@ def derin_analiz(client: Any | None, username: str, force: bool = False, model: 
 
     # Cache anahtarı temel kurallara uygun; derin kayıt varsa ve force değilse cache sayılır.
     if kullanici.get("derin_vlm_ts") and not force:
-        return {
-            "ilgi_alanlari": json.loads(kullanici.get("derin_vlm_ilgi") or "[]"),
-            "mekan_tipleri": json.loads(kullanici.get("derin_vlm_mekan_tipleri") or "[]"),
-            "marka_ipuclari": json.loads(kullanici.get("derin_vlm_marka_ipuclari") or "[]"),
-            "kisisel_not": kullanici.get("derin_vlm_kisisel_not") or "",
-        }
+        cached_derin = guvenlik_filtre.filtrele(
+            {
+                "ilgi_alanlari": json.loads(kullanici.get("derin_vlm_ilgi") or "[]"),
+                "mekan_tipleri": json.loads(kullanici.get("derin_vlm_mekan_tipleri") or "[]"),
+                "marka_ipuclari": json.loads(kullanici.get("derin_vlm_marka_ipuclari") or "[]"),
+                "kisisel_not": kullanici.get("derin_vlm_kisisel_not") or "",
+            }
+        )
+        if not getattr(config, "KISISEL_NOT", False):
+            cached_derin.pop("kisisel_not", None)
+        return cached_derin
 
     postlar = db.son_postlar(username, DERIN_POST_SAYISI)
     if not postlar and client is not None and not kullanici.get("is_private"):
@@ -1393,21 +1439,27 @@ def derin_analiz(client: Any | None, username: str, force: bool = False, model: 
             if deneme == 0:
                 _butce_kontrol(tahmini)
                 continue
-            sonuc = VLMDerinOutput(kisisel_not="JSON ayrıştırılamadı; ham çıktı kaydedildi.")
-            db.kullanici_upsert({"username": username, "derin_vlm_kisisel_not": sonuc.kisisel_not, "derin_vlm_ts": db.utc_simdi()})
+            fallback_not = "JSON ayrıştırılamadı; ham çıktı kaydedildi." if getattr(config, "KISISEL_NOT", False) else ""
+            sonuc = VLMDerinOutput(kisisel_not=fallback_not)
+            fallback_upsert: dict[str, Any] = {"username": username, "derin_vlm_ts": db.utc_simdi()}
+            if getattr(config, "KISISEL_NOT", False):
+                fallback_upsert["derin_vlm_kisisel_not"] = sonuc.kisisel_not
+            db.kullanici_upsert(fallback_upsert)
             db.log_yaz("HATA", "vlm_derin", f"Derin JSON ayrıştırılamadı. Ham çıktı kaydedildi: {ham[:2000]}")
 
-    sonuc_dict = sonuc.model_dump()
-    db.kullanici_upsert(
-        {
-            "username": username,
-            "derin_vlm_ilgi": _liste_json_yaz(sonuc.ilgi_alanlari),
-            "derin_vlm_mekan_tipleri": _liste_json_yaz(sonuc.mekan_tipleri),
-            "derin_vlm_marka_ipuclari": _liste_json_yaz(sonuc.marka_ipuclari),
-            "derin_vlm_kisisel_not": sonuc.kisisel_not,
-            "derin_vlm_ts": db.utc_simdi(),
-        }
-    )
+    sonuc_dict = guvenlik_filtre.filtrele(sonuc.model_dump())
+    if not getattr(config, "KISISEL_NOT", False):
+        sonuc_dict.pop("kisisel_not", None)
+    derin_upsert: dict[str, Any] = {
+        "username": username,
+        "derin_vlm_ilgi": _liste_json_yaz(sonuc.ilgi_alanlari),
+        "derin_vlm_mekan_tipleri": _liste_json_yaz(sonuc.mekan_tipleri),
+        "derin_vlm_marka_ipuclari": _liste_json_yaz(sonuc.marka_ipuclari),
+        "derin_vlm_ts": db.utc_simdi(),
+    }
+    if getattr(config, "KISISEL_NOT", False):
+        derin_upsert["derin_vlm_kisisel_not"] = sonuc.kisisel_not
+    db.kullanici_upsert(derin_upsert)
     db.log_yaz("INFO", "vlm_derin", f"Derin analiz tamamlandı: {username}.")
     return sonuc_dict
 
@@ -1469,16 +1521,17 @@ RAPOR_SYSTEM_PROMPT = """Sen kıdemli bir açık kaynak istihbarat (OSINT) anali
 KURALLAR:
 - Yalnızca geçerli JSON döndür.
 - Yüzeysel 3 kelimelik etiketler yerine neden-sonuç ilişkisi kuran, analitik ve Türkçe paragraflar yaz.
-- Bio'daki okul/bölüm kısaltmalarını, @mention bağlamını (arkadaş, partner, yedek hesap, iş), Kur'an/İncil ayeti veya dini ifadeleri, film/kitap/şarkı repliklerini ve harici linkleri mutlaka yorumla.
+- Bio'daki okul/bölüm kısaltmalarını, @mention bağlamını (arkadaş, partner, yedek hesap, iş), film/kitap/şarkı repliklerini ve harici linkleri mutlaka yorumla.
 - Araştırma sonuçlarından gelen bilgileri kullan; veri yoksa uydurma, "veri yok / doğrulanamadı" diye açıkça belirt.
 - Gelir, maaş, siyasi parti, suç veya sağlık teşhisi uydurma.
+- Dini/inanç referansı çıkarma ve saklama.
 
 JSON şeması:
 {
   "ozet_profil": "2-4 cümlelik yönetici özeti",
   "kimlik_ve_gerceklik": "Hesap tipi (gerçek kişi / işletme / tema / bot), demografik bulgular ve güven/kanıt değerlendirmesi",
   "egitim_meslek_konum": "Okul/bölüm kısaltmaları, mezuniyet yılı, meslek ve şehir/ülke çıkarımları",
-  "kulturel_ve_inanc_sinyalleri": "Ayet/dini referanslar, film/kitap/şarkı replikleri, dil ve entelektüel/kültürel profil",
+  "kulturel_sinyaller": "Film/kitap/şarkı replikleri, dil ve entelektüel/kültürel profil",
   "sosyal_ag_ve_linkler": "Bio'daki @mention ilişkileri ve harici platform linklerinin analizi",
   "psikografik_profil": "İlgi alanları, yaşam tarzı, iletişim tonu ve davranışsal örüntüler",
   "kanit_guven_notu": "Kesin doğrulanan bulgular vs zayıf çıkarımlar vs eksik veriler"
@@ -1501,7 +1554,7 @@ def kapsamli_rapor_uret(
         try:
             mevcut = json.loads(kullanici["osint_rapor"])
             if isinstance(mevcut, dict) and mevcut.get("ozet_profil"):
-                return mevcut
+                return guvenlik_filtre.miras_hassas_temizle(guvenlik_filtre.filtrele(mevcut))
         except (json.JSONDecodeError, TypeError):
             pass
 
@@ -1588,23 +1641,28 @@ def kapsamli_rapor_uret(
         rapor = _json_cikar(ham)
         if not isinstance(rapor, dict):
             raise VLMParseError("Rapor JSON nesnesi değil.")
+        rapor = guvenlik_filtre.filtrele(rapor)
+        rapor = guvenlik_filtre.miras_hassas_temizle(rapor)
     except VLMParseError:
         rapor = {
             "ozet_profil": ham[:1200],
             "kimlik_ve_gerceklik": "",
             "egitim_meslek_konum": "",
-            "kulturel_ve_inanc_sinyalleri": "",
+            "kulturel_sinyaller": "",
             "sosyal_ag_ve_linkler": "",
             "psikografik_profil": "",
             "kanit_guven_notu": "Model yanıtı JSON şemasına tam uymadığı için ham özet kaydedildi.",
         }
+        rapor = guvenlik_filtre.filtrele(rapor)
 
     rapor_ts = db.utc_simdi()
+    varliklar_temiz = guvenlik_filtre.miras_hassas_temizle(varliklar)
+    arastirma_temiz = guvenlik_filtre.miras_hassas_temizle(arastirma)
     db.kullanici_upsert(
         {
             "username": username,
-            "bio_varliklar": json.dumps(varliklar, ensure_ascii=False),
-            "bio_arastirma": json.dumps(arastirma, ensure_ascii=False),
+            "bio_varliklar": json.dumps(varliklar_temiz, ensure_ascii=False),
+            "bio_arastirma": json.dumps(arastirma_temiz, ensure_ascii=False),
             "osint_rapor": json.dumps(rapor, ensure_ascii=False),
             "osint_rapor_ts": rapor_ts,
         }
@@ -1808,6 +1866,8 @@ def llm_kriter_ayikla(
         )
         ham = _output_al(result)
         veri = _json_cikar(ham)
+        if isinstance(veri, dict):
+            veri = guvenlik_filtre.filtrele(veri)
         karar = str(veri.get("karar") or "BELIRSIZ").upper()
         if karar not in ("UYGUN", "ELENDI", "BELIRSIZ"):
             karar = "BELIRSIZ"

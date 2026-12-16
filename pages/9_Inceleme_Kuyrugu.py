@@ -7,6 +7,7 @@ import json
 import pandas as pd
 import streamlit as st
 
+import config
 import db
 import ig_client
 from config import KVKK_UYARISI
@@ -58,7 +59,7 @@ def _kayit_karti(k: dict, bot_ornek: bool = False) -> None:
             st.write(f"**Bio:** {k.get('bio') or '-'}")
             if k.get("celiski_notu"):
                 st.warning(f"**Çelişki:** {k['celiski_notu']}")
-            if k.get("vlm_kisisel_not"):
+            if getattr(config, "KISISEL_NOT", False) and k.get("vlm_kisisel_not"):
                 st.caption(f"VLM Notu: {k['vlm_kisisel_not']}")
             if bot_ornek:
                 try:

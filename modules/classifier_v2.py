@@ -7,6 +7,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
+import config
 import db
 from config import (
     CELISKI_ESIK,
@@ -14,10 +15,27 @@ from config import (
     FAL_PARALEL_WORKER,
     GUNLUK_TOKEN_LIMIT,
     PASS3_GIRDI_LIMIT,
+    YASAKLI_CIKARIM_PROMPT,
 )
-from modules import bio_intel, bio_parser, ig_throttle, interpreter, location_engine, profil, quality, vlm_analyzer
+from modules import (
+    bio_intel,
+    bio_parser,
+    guvenlik_filtre,
+    ig_throttle,
+    interpreter,
+    location_engine,
+    profil,
+    quality,
+    vlm_analyzer,
+)
 
-PASS2_SYSTEM_PROMPT = """Sen bir OSINT analistisin. Sana profil fotoğrafı + bio + kullanıcının son paylaşım görselleri ve caption'ları verilecek. ÇOK KATMANLI analiz yap.
+
+def pass2_system_sablonu() -> str:
+    """Bayraklara göre Pass 2 promptu (`SEMT_CIKARIMI`/`KISISEL_NOT` kapalıyken ilgili alanlar yok)."""
+
+    semt_satiri = '\n    "semt": "semt veya belirsiz",' if getattr(config, "SEMT_CIKARIMI", False) else ""
+    kisisel_satiri = ',\n  "kisisel_not": "..."' if getattr(config, "KISISEL_NOT", False) else ""
+    return f"""Sen bir OSINT analistisin. Sana profil fotoğrafı + bio + kullanıcının son paylaşım görselleri ve caption'ları verilecek. ÇOK KATMANLI analiz yap.
 
 Her sinyali AYRI değerlendir, sonra sentezle:
 - PP'deki kişi/nesne nedir?
@@ -25,8 +43,11 @@ Her sinyali AYRI değerlendir, sonra sentezle:
 - Postlardaki mekanlar neresi? (landmark, tabela, doğa, şehir ipucu)
 - Cinsiyet ve hesap tipi sinyalleri tutarlı mı? Çelişki var mı?
 
+Kurallar:
+- {YASAKLI_CIKARIM_PROMPT}
+
 Sadece geçerli JSON döndür:
-{
+{{
   "hesap_tipi": "gercek_kisi | isletme_marka | tema_sayfasi | bot_supheli | bos_profil | belirsiz",
   "hesap_tipi_guven": 0.0,
   "cinsiyet": "kadin | erkek | belirsiz",
@@ -35,32 +56,35 @@ Sadece geçerli JSON döndür:
   "postlar_guven": 0.0,
   "yas_araligi": "18-24 | 25-30 | 31-40 | 40+ | belirsiz",
   "yas_guven": 0.0,
-  "konum": {
-    "sehir": "sehir_adi veya belirsiz",
-    "semt": "semt veya belirsiz",
+  "konum": {{
+    "sehir": "sehir_adi veya belirsiz",{semt_satiri}
     "guven": 0.0,
     "kaynaklar": ["post_gorsel", "caption"]
-  },
+  }},
   "ilgi_alanlari": ["..."],
   "mekan_tipleri": ["..."],
   "marka_ipuclari": ["..."],
   "stok_foto_suphesi": false,
-  "celiski_notu": "...",
-  "kisisel_not": "..."
-}"""
+  "celiski_notu": "..."{kisisel_satiri}
+}}"""
 
-PASS3_SYSTEM_PROMPT = """Sen deneyimli bir OSINT dedektifisin. Sana çelişkili veya belirsiz bir profil için TÜM sinyaller verilecek:
+
+def pass3_system_sablonu() -> str:
+    """Bayraklara göre Pass 3 promptu (`KISISEL_NOT` kapalıyken `kisisel_not` yok)."""
+
+    kisisel_satiri = ',\n  "kisisel_not": "..."' if getattr(config, "KISISEL_NOT", False) else ""
+    return f"""Sen deneyimli bir OSINT dedektifisin. Sana çelişkili veya belirsiz bir profil için TÜM sinyaller verilecek:
 bio, PP çıkarımları, post görselleri çıkarımları, hashtag analizi, network özeti, aktif saatler, dil ve 7 katmanlı konum çıktısı.
 
 Kurallar:
 - Her sinyalin güvenilirliğini ayrı değerlendir.
 - Çelişkiyi çöz: hangi sinyal daha ağır basar ve neden?
 - Gözlem ile çıkarımı AYIR.
-- Gelir/siyaset/din/sağlık/suç tahmini YAPMA.
+- {YASAKLI_CIKARIM_PROMPT}
 - Emin değilsen "belirsiz" de, zorlama.
 
 Sadece geçerli JSON döndür:
-{
+{{
   "hesap_tipi": "gercek_kisi | isletme_marka | tema_sayfasi | bot_supheli | bos_profil | belirsiz",
   "hesap_tipi_guven": 0.0,
   "cinsiyet": "kadin | erkek | belirsiz",
@@ -68,9 +92,12 @@ Sadece geçerli JSON döndür:
   "yas_araligi": "18-24 | 25-30 | 31-40 | 40+ | belirsiz",
   "yas_guven": 0.0,
   "cozulen_celiski": "...",
-  "gerekce": "...",
-  "kisisel_not": "..."
-}"""
+  "gerekce": "..."{kisisel_satiri}
+}}"""
+
+
+PASS2_SYSTEM_PROMPT = pass2_system_sablonu()
+PASS3_SYSTEM_PROMPT = pass3_system_sablonu()
 
 
 def _guven_float(deger: Any) -> float:
@@ -326,7 +353,8 @@ def pass2_analiz(client: Any | None, username: str, model: str | None = None) ->
     )
 
     secili_model = model or vlm_analyzer._model_al()
-    etkin_sistem = vlm_analyzer.sistem_promptu_etkin(PASS2_SYSTEM_PROMPT)
+    pass2_sistem = pass2_system_sablonu()
+    etkin_sistem = vlm_analyzer.sistem_promptu_etkin(pass2_sistem)
     tahmini = vlm_analyzer._token_tahmin(f"{etkin_sistem}\n{user_prompt}", len(image_urls))
     vlm_analyzer._butce_kontrol(tahmini)
 
@@ -341,6 +369,8 @@ def pass2_analiz(client: Any | None, username: str, model: str | None = None) ->
     )
     ham = vlm_analyzer._output_al(res)
     veri = vlm_analyzer._json_cikar(ham)
+    if isinstance(veri, dict):
+        veri = guvenlik_filtre.filtrele(veri)
 
     post_cins = str(veri.get("postlar_cinsiyet") or "belirsiz")
     post_guv = float(veri.get("postlar_guven") or 0.0)
@@ -370,7 +400,7 @@ def pass2_analiz(client: Any | None, username: str, model: str | None = None) ->
         final_guv = min(final_guv, 0.45)
     hesap_tipi = str(veri.get("hesap_tipi") or kullanici.get("hesap_tipi") or "belirsiz")
     hesap_tipi_guven = _guven_float(veri.get("hesap_tipi_guven"))
-    prompt_hash = vlm_analyzer.prompt_hash_hesapla(PASS2_SYSTEM_PROMPT, persona["prompt"])
+    prompt_hash = vlm_analyzer.prompt_hash_hesapla(pass2_sistem, persona["prompt"])
     guncelleme = {
         "username": temiz_user,
         "hesap_tipi": hesap_tipi,
@@ -379,7 +409,6 @@ def pass2_analiz(client: Any | None, username: str, model: str | None = None) ->
         "vlm_cinsiyet_guven": round(final_guv, 3),
         "vlm_yas_araligi": veri.get("yas_araligi") or kullanici.get("vlm_yas_araligi") or "belirsiz",
         "vlm_yas_guven": round(float(veri.get("yas_guven") or 0.0), 3),
-        "vlm_kisisel_not": veri.get("kisisel_not") or kullanici.get("vlm_kisisel_not") or "",
         "post_gorsel_vlm": json.dumps(veri, ensure_ascii=False),
         "sinyal_json": json.dumps(sinyaller, ensure_ascii=False),
         "celiski_skoru": celiski["celiski_skoru"],
@@ -392,6 +421,8 @@ def pass2_analiz(client: Any | None, username: str, model: str | None = None) ->
     }
     if celiski["celiski_var"]:
         guncelleme["vlm_cinsiyet_ham"] = ham_cinsiyet
+    if getattr(config, "KISISEL_NOT", False):
+        guncelleme["vlm_kisisel_not"] = veri.get("kisisel_not") or kullanici.get("vlm_kisisel_not") or ""
     db.kullanici_upsert(guncelleme)
     location_engine.analiz_et(temiz_user, kaydet=True)
     interpreter.anlati_uret(temiz_user, kaydet=True)
@@ -596,7 +627,8 @@ def pass3_uzman_analiz(client: Any | None, username: str, model: str | None = No
 
     secili_model = model or FAL_MODEL_KALITE
     user_prompt = f"Çelişkili profilin tüm sinyalleri:\n{_pass3_girdi_metni(tum_sinyaller)}"
-    etkin_sistem = vlm_analyzer.sistem_promptu_etkin(PASS3_SYSTEM_PROMPT)
+    pass3_sistem = pass3_system_sablonu()
+    etkin_sistem = vlm_analyzer.sistem_promptu_etkin(pass3_sistem)
     tahmini = vlm_analyzer._token_tahmin(f"{etkin_sistem}\n{user_prompt}", 0)
     vlm_analyzer._butce_kontrol(tahmini)
 
@@ -610,9 +642,11 @@ def pass3_uzman_analiz(client: Any | None, username: str, model: str | None = No
         islem_tipi="pass3",
     )
     veri = vlm_analyzer._json_cikar(vlm_analyzer._output_al(res))
+    if isinstance(veri, dict):
+        veri = guvenlik_filtre.filtrele(veri)
     hesap_tipi = str(veri.get("hesap_tipi") or kullanici.get("hesap_tipi") or "belirsiz")
     hesap_tipi_guven = _guven_float(veri.get("hesap_tipi_guven"))
-    prompt_hash = vlm_analyzer.prompt_hash_hesapla(PASS3_SYSTEM_PROMPT)
+    prompt_hash = vlm_analyzer.prompt_hash_hesapla(pass3_sistem)
     ham_guven = _guven_float(veri.get("cinsiyet_guven"))
     celiski_ham = veri.get("celiski_skoru")
     if celiski_ham is None:
@@ -627,24 +661,26 @@ def pass3_uzman_analiz(client: Any | None, username: str, model: str | None = No
     final_guven = ham_guven
     if round(_guven_float(celiski_ham), 3) >= CELISKI_ESIK:
         final_guven = round(min(ham_guven, 0.45), 3)
-    db.kullanici_upsert(
-        {
-            "username": temiz_user,
-            "hesap_tipi": hesap_tipi,
-            "hesap_tipi_guven": hesap_tipi_guven,
-            "vlm_cinsiyet": veri.get("cinsiyet") or "belirsiz",
-            "vlm_cinsiyet_guven": final_guven,
-            "vlm_yas_araligi": veri.get("yas_araligi") or kullanici.get("vlm_yas_araligi") or "belirsiz",
-            "vlm_yas_guven": round(float(veri.get("yas_guven") or 0.0), 3),
-            "siniflandirma_gerekcesi": veri.get("gerekce") or "",
-            "vlm_kisisel_not": veri.get("kisisel_not") or "",
-            "celiski_notu": veri.get("cozulen_celiski") or kullanici.get("celiski_notu") or "",
-            "prompt_hash": prompt_hash,
-            "model": secili_model,
-            "uzman_onay": 1,
-            "pass3_ts": db.utc_simdi(),
-        }
-    )
+    pass3_upsert: dict[str, Any] = {
+        "username": temiz_user,
+        "hesap_tipi": hesap_tipi,
+        "hesap_tipi_guven": hesap_tipi_guven,
+        "vlm_cinsiyet": veri.get("cinsiyet") or "belirsiz",
+        "vlm_cinsiyet_guven": final_guven,
+        "vlm_yas_araligi": veri.get("yas_araligi") or kullanici.get("vlm_yas_araligi") or "belirsiz",
+        "vlm_yas_guven": round(float(veri.get("yas_guven") or 0.0), 3),
+        "siniflandirma_gerekcesi": veri.get("gerekce") or "",
+        "celiski_notu": veri.get("cozulen_celiski") or kullanici.get("celiski_notu") or "",
+        "prompt_hash": prompt_hash,
+        "model": secili_model,
+        "uzman_onay": 1,
+        "pass3_ts": db.utc_simdi(),
+    }
+    if getattr(config, "KISISEL_NOT", False):
+        pass3_upsert["vlm_kisisel_not"] = veri.get("kisisel_not") or ""
+    else:
+        veri.pop("kisisel_not", None)
+    db.kullanici_upsert(pass3_upsert)
     interpreter.anlati_uret(temiz_user, kaydet=True)
     return {
         **veri,

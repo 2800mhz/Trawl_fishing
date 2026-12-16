@@ -98,11 +98,12 @@ def varlik_arastir(
     client: Any | None = None,
     web_arastirma: bool = True,
 ) -> dict[str, Any]:
-    """Bio içindeki okul, ayet, replik, @mention ve linkleri ayrıştırıp araştırır."""
+    """Bio içindeki okul, replik, @mention ve linkleri ayrıştırıp araştırır."""
 
     varliklar = bio_parser.parse_detayli(bio, external_url=external_url)
+    # P2-1: dini referans saklanmaz; eski kayıtlardan gelebilecek alanı temizle.
+    varliklar.pop("dini_referanslar", None)
     arastirma: dict[str, Any] = {
-        "dini_bulgular": [],
         "alinti_bulgular": [],
         "bilinmeyen_kisaltmalar": [],
         "mention_profilleri": [],
@@ -127,14 +128,7 @@ def varlik_arastir(
             if bulgu:
                 arastirma["bilinmeyen_kisaltmalar"].append({"kisaltma": kisaltma, "sonuclar": bulgu})
 
-        # 2. Dini referans / ayet araştırması
-        for ref in varliklar.get("dini_referanslar", [])[:2]:
-            if any(ch.isdigit() for ch in ref) or len(ref) >= 6:
-                bulgu = duckduckgo_ara(f'"{ref}" ayet meali anlamı', max_sonuc=2)
-                if bulgu:
-                    arastirma["dini_bulgular"].append({"referans": ref, "sonuclar": bulgu})
-
-        # 3. Alıntı / film repliği / şarkı sözü araştırması
+        # 2. Alıntı / film repliği / şarkı sözü araştırması
         for alinti in varliklar.get("alinti_adaylari", [])[:2]:
             temiz_alinti = alinti.strip(" \"'“”«»")
             if len(temiz_alinti) >= 10:

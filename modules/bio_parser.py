@@ -1,4 +1,4 @@
-"""Bio metinlerinden kapsamlı OSINT varlıkları (okul, bölüm, şehir, ilgi alanı, @mention, ayet, replik, link, isim sinyali) çıkarır."""
+"""Bio metinlerinden kapsamlı OSINT varlıkları (okul, bölüm, şehir, ilgi alanı, @mention, replik, link, isim sinyali) çıkarır."""
 
 from __future__ import annotations
 
@@ -354,19 +354,6 @@ MEZUNIYET_DESENI = re.compile(r"(?:'|\b20)(1[5-9]|2[0-9])\b|\b(201[5-9]|202[0-9]
 MENTION_BAGLAM_DESENI = re.compile(r"([^\n]{0,25})@([a-zA-Z0-9_.]{2,30})([^\n]{0,25})")
 URL_DESENI = re.compile(r"(https?://[^\s<>\"']+|(?:linktr\.ee|beacons\.ai|taplink\.cc|open\.spotify\.com|youtu\.be|youtube\.com|tiktok\.com|x\.com|twitter\.com|github\.com|linkedin\.com|vsco\.co|letterboxd\.com|goodreads\.com|behance\.net|t\.me)/[^\s<>\"']+)", re.IGNORECASE)
 HANDLE_DESENI = re.compile(r"\b(sc|snap|snapchat|tt|tiktok|x|twitter|spotify|dc|discord|twitch|tg|telegram|vsco)\s*[:/\-]\s*([a-zA-Z0-9_.-]{2,35})", re.IGNORECASE)
-
-# Kur'an Sure:Ayet veya İncil Kitap Bölüm:Ayet
-DINI_AYET_DESENI = re.compile(
-    r"\b("
-    r"bakara|al-?i?\s*imran|nisa|maide|enam|araf|enfal|tevbe|yunus|hud|yusuf|rad|ibrahim|hicr|nahl|isra|kehf|meryem|taha|enbiya|hac|müminun|nur|furkan|şuara|neml|kasas|ankebut|rum|lokman|secde|ahzab|sebe|fatır|yasin|saffat|sad|zümer|mümin|fussilet|şura|zuhruf|duhan|casiye|ahkaf|muhammed|fetih|hucurat|kaf|zariyat|tur|necm|kamer|rahman|vakıa|hadid|mücadele|haşr|mümtehine|saf|cuma|münafikun|teğabün|talak|tahrim|mülk|kalem|hakka|mearic|nuh|cin|müzzemmil|müddessir|kıyamet|insan|mürselat|nebe|naziat|abese|tekvir|infitar|mutaffifin|inşikak|buruc|tarık|ala|gaşiye|fecr|beled|şems|leyl|duha|inşirah|tin|alak|kadir|beyyine|zilzal|adiyat|karia|tekasür|asr|hümeze|fil|kureyş|maun|kevser|kafirun|nasr|tebbet|ihlas|felak|nas|"
-    r"yuhanna|john|matta|matthew|markos|mark|luka|luke|mezmur|mezmurlar|psalm|psalms|romalılar|romans|korintliler|corinthians|galatyalılar|galatians|efesliler|ephesians|filipililer|philippians|koloseliler|colossians|timoteos|timothy|ibraniler|hebrews|yakup|james|petrus|peter|vahiy|revelation|yaratılış|genesis|mısır'dan çıkış|exodus|yeşaya|isaiah|yeremya|jeremiah|süleyman'ın özdeyişleri|proverbs"
-    r")\s*\d{1,3}(?:\s*[:/\-]\s*\d{1,3}(?:\s*-\s*\d{1,3})?)?",
-    re.IGNORECASE,
-)
-DINI_IFADE_DESENI = re.compile(
-    r"\b(elhamdülillah|elhamdulillah|alhamdulillah|inşallah|insallah|inshallah|maşallah|masallah|subhanallah|hasbunallah|bismillah|estağfurullah|allah|mevlana|şems|tasavvuf|god first|blessed|christ|jesus|amen|amin|☪️|✝️|🤲|📿|🕌|⛪)\b",
-    re.IGNORECASE,
-)
 
 ALINTI_TIRNAK_DESENI = re.compile(r'["“«]([^"”»]{8,220})["”»]')
 ALINTI_YAZAR_DESENI = re.compile(r"^(.{10,180})\s+[—–~-]\s+([A-ZÇĞİÖŞÜ][a-zçğıöşüA-ZÇĞİÖŞÜ\s.]{2,40})$", re.MULTILINE)
@@ -757,11 +744,7 @@ def parse_detayli(bio: str | None, external_url: str | None = None) -> dict[str,
                 "cevre_metin": f"{sol}@{kadi}{sag}".strip(),
             })
 
-    # 4. Dini / manevi referanslar
-    dini_refler = list(dict.fromkeys(m.group(0).strip() for m in DINI_AYET_DESENI.finditer(metin)))
-    dini_ifadeler = list(dict.fromkeys(m.group(0).strip() for m in DINI_IFADE_DESENI.finditer(metin_kucuk)))
-
-    # 5. Alıntı / replik / şarkı sözü adayları
+    # 4. Alıntı / replik / şarkı sözü adayları (P2-1: dini referans çıkarımı kaldırıldı)
     alintilar: list[str] = []
     for m in ALINTI_TIRNAK_DESENI.finditer(metin):
         alintilar.append(m.group(1).strip())
@@ -809,7 +792,6 @@ def parse_detayli(bio: str | None, external_url: str | None = None) -> dict[str,
         "iliski_sinyali": iliski_bilgi,
         "burclar": burclar,
         "mentions": mentions,
-        "dini_referanslar": list(dict.fromkeys(dini_refler + dini_ifadeler)),
         "alinti_adaylari": alintilar,
         "linkler": linkler,
         "platform_handlelari": platform_handlelari,

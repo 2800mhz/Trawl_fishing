@@ -14,7 +14,7 @@ import streamlit as st
 
 import db
 from config import KVKK_UYARISI
-from modules import analyzer, kalite_paneli, quality, ui
+from modules import analyzer, guvenlik_filtre, kalite_paneli, quality, ui
 
 ui.tema_uygula()
 st.title(ui.t("Analiz", "Analytics & Signal Health"))
@@ -422,7 +422,19 @@ else:
 st.divider()
 st.subheader(ui.t("CSV indir", "Download CSV"))
 if kullanicilar:
-    csv_veri = pd.DataFrame(kullanicilar).to_csv(index=False).encode("utf-8-sig")
+    csv_satirlar: list[dict[str, Any]] = []
+    for _k in kullanicilar:
+        _s = dict(_k)
+        for _alan in ("bio_varliklar", "bio_arastirma", "osint_rapor", "post_gorsel_vlm"):
+            if _s.get(_alan):
+                try:
+                    _obj = json.loads(_s[_alan]) if isinstance(_s[_alan], str) else _s[_alan]
+                    _obj = guvenlik_filtre.miras_hassas_temizle(_obj)
+                    _s[_alan] = json.dumps(_obj, ensure_ascii=False)
+                except (json.JSONDecodeError, TypeError):
+                    pass
+        csv_satirlar.append(_s)
+    csv_veri = pd.DataFrame(csv_satirlar).to_csv(index=False).encode("utf-8-sig")
     st.download_button(
         ui.t("Tümünü CSV indir", "Download all as CSV"),
         data=csv_veri,
