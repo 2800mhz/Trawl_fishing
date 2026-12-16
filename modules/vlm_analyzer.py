@@ -20,7 +20,7 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 import db
-from modules import bio_intel, bio_parser, profil
+from modules import bio_intel, bio_parser, ig_throttle, profil
 from config import (
     FAL_KEY_ENV,
     FAL_MODEL_DEFAULT,
@@ -962,7 +962,7 @@ def _kullanici_meta_al(client: Any | None, username: str) -> dict[str, Any]:
     if client is None:
         return {"username": username}
     try:
-        info = client.user_info_by_username(username)
+        info = ig_throttle.ig_cagri(client.user_info_by_username, username)
         meta = {
             "username": _temiz_username(getattr(info, "username", username) or username),
             "full_name": getattr(info, "full_name", "") or "",
@@ -974,6 +974,8 @@ def _kullanici_meta_al(client: Any | None, username: str) -> dict[str, Any]:
         }
         db.kullanici_upsert(meta)
         return db.kullanici_al(username) or meta
+    except ig_throttle.IGDurduruldu:
+        raise
     except Exception as exc:
         db.log_yaz("HATA", "vlm", f"Kullanıcı meta bilgisi alınamadı: {username} - {exc}")
         return {"username": username}

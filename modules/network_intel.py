@@ -21,7 +21,7 @@ from config import (
     AG_PROFIL_SLEEP,
     NETWORK_SLEEP,
 )
-from modules import bio_parser, profil
+from modules import bio_parser, ig_throttle, profil
 
 
 def _username(deger: Any) -> str:
@@ -217,7 +217,9 @@ def _profil_coz(
         if not callable(fn):
             continue
         try:
-            bilgi = fn(username)
+            bilgi = ig_throttle.ig_cagri(fn, username)
+        except ig_throttle.IGDurduruldu:
+            raise
         except Exception as exc:
             hatalar.append(exc)
             continue
@@ -236,13 +238,15 @@ def _takip_ediyor_mu(client: Any, uid: int, ipucu: bool | None = None) -> bool:
     if not uid:
         return bool(ipucu) if ipucu is not None else False
     try:
-        iliski = client.user_friendship_v1(str(uid))
+        iliski = ig_throttle.ig_cagri(client.user_friendship_v1, str(uid))
         if iliski is not None:
             return bool(_get(iliski, "following"))
+    except ig_throttle.IGDurduruldu:
+        raise
     except Exception:
         pass
     try:
-        veri = client.private_request(f"friendships/show/{uid}/")
+        veri = ig_throttle.ig_cagri(client.private_request, f"friendships/show/{uid}/")
         if isinstance(veri, dict) and "following" in veri:
             return bool(veri.get("following"))
     except Exception:
@@ -322,21 +326,23 @@ def _uyeleri_sayfala(
         istek = min(AG_PAGE_SIZE, limit - len(toplanan))
         try:
             if tur == "follower":
-                parca, cursor = client.user_followers_v1_chunk(
-                    str(uid), max_amount=istek, max_id=cursor
+                parca, cursor = ig_throttle.ig_cagri(
+                    client.user_followers_v1_chunk, str(uid), max_amount=istek, max_id=cursor
                 )
             else:
-                parca, cursor = client.user_following_v1_chunk(
-                    str(uid), max_amount=istek, max_id=cursor
+                parca, cursor = ig_throttle.ig_cagri(
+                    client.user_following_v1_chunk, str(uid), max_amount=istek, max_id=cursor
                 )
+        except ig_throttle.IGDurduruldu:
+            raise
         except Exception as exc:
             if not toplanan:
                 # Bazı hesaplarda mobil endpoint kapalıdır; üst seviye metot GQL'e düşer.
                 try:
                     if tur == "follower":
-                        ham = client.user_followers(uid, amount=limit)
+                        ham = ig_throttle.ig_cagri(client.user_followers, uid, amount=limit)
                     else:
-                        ham = client.user_following(uid, amount=limit)
+                        ham = ig_throttle.ig_cagri(client.user_following, uid, amount=limit)
                     for uye in _user_list(ham):
                         kayit = _uye_kaydi(uye)
                         if kayit["username"]:
@@ -813,6 +819,12 @@ class AgZenginlestirici:
 
     def _calistir(self, client: Any, username: str, bekleyen: list[str]) -> None:
         denenen: set[str] = set()
+        if AG_PARALEL_SAYISI > 1:
+            db.log_yaz(
+                "UYARI",
+                "network_intel",
+                f"AG_PARALEL_SAYISI={AG_PARALEL_SAYISI}; aynı cihaz kimliği kullanılıyor, toplam hız global throttle ile sınırlıdır.",
+            )
         havuz = _istemci_havuzu(client, AG_PARALEL_SAYISI, self.istemci_uret)
         self.paralel = len(havuz)
         try:

@@ -8,7 +8,7 @@ from typing import Any
 
 import db
 from config import FAL_MODEL_KALITE, FAL_PARALEL_WORKER, GUNLUK_TOKEN_LIMIT
-from modules import bio_intel, bio_parser, interpreter, location_engine, profil, quality, vlm_analyzer
+from modules import bio_intel, bio_parser, ig_throttle, interpreter, location_engine, profil, quality, vlm_analyzer
 
 PASS2_SYSTEM_PROMPT = """Sen bir OSINT analistisin. Sana profil fotoğrafı + bio + kullanıcının son paylaşım görselleri ve caption'ları verilecek. ÇOK KATMANLI analiz yap.
 
@@ -178,8 +178,8 @@ def pass2_analiz(client: Any | None, username: str, model: str | None = None) ->
     # Eğer post yoksa ve açık hesapsa hafif fallback
     if not postlar and client is not None and not kullanici.get("is_private"):
         try:
-            uid = client.user_id_from_username(temiz_user)
-            medias = client.user_medias(uid, amount=3)
+            uid = ig_throttle.ig_cagri(client.user_id_from_username, temiz_user)
+            medias = ig_throttle.ig_cagri(client.user_medias, uid, amount=3)
             postlar = [
                 {
                     "image_url": str(getattr(m, "thumbnail_url", "") or getattr(m, "image_url", "") or ""),
@@ -187,8 +187,17 @@ def pass2_analiz(client: Any | None, username: str, model: str | None = None) ->
                 }
                 for m in medias
             ]
-        except Exception:
-            postlar = []
+        except ig_throttle.IGDurduruldu:
+            raise
+        except Exception as exc:
+            isim = type(exc).__name__
+            metin = str(exc).lower()
+            if isim in {"UserNotFound", "PrivateAccount", "PrivateError", "ClientNotFoundError"} or any(
+                k in metin for k in ("not found", "private", "bulunamadı", "gizli")
+            ):
+                postlar = []
+            else:
+                raise
 
     image_urls: list[str] = []
     if kullanici.get("pp_url"):
@@ -372,6 +381,7 @@ def toplu_siniflandir_v2(
             return pass3_uzman_analiz(client, uname)
         return r2
 
+    durdu_nedeni: str | None = None
     gorev = profil.gorev_sarmala(_calistir)
     with ThreadPoolExecutor(max_workers=FAL_PARALEL_WORKER) as executor:
         futures = {executor.submit(gorev, u): u for u in kullanicilar}
@@ -383,6 +393,15 @@ def toplu_siniflandir_v2(
                 res = future.result()
                 if res:
                     sonuclar.append(res)
+            except ig_throttle.IGDurduruldu as exc:
+                hata = str(exc)
+                durdu_nedeni = "ig_rate_limited"
+                db.log_yaz("UYARI", "classifier_v2", f"IG devre kesicisi nedeniyle durduruldu: {hata}")
+                for bekleyen in futures:
+                    bekleyen.cancel()
+                if ilerleme_cb:
+                    ilerleme_cb(tamamlanan, toplam, uname, hata)
+                break
             except Exception as exc:
                 hata = vlm_analyzer._hata_metin(exc)
                 db.log_yaz("UYARI", "classifier_v2", f"{uname}: {hata}")
@@ -393,4 +412,6 @@ def toplu_siniflandir_v2(
                     bekleyen.cancel()
                 break
 
+    if durdu_nedeni:
+        return {"durdu": durdu_nedeni, "sonuclar": sonuclar}  # type: ignore[return-value]
     return sonuclar

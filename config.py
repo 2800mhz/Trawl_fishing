@@ -39,6 +39,7 @@ LIKER_SLEEP = (45, 90)
 PROFIL_SLEEP = (20, 45)
 POST_SLEEP = (5, 10)
 NETWORK_SLEEP = (3, 6)
+IG_MIN_ARALIK_SN = 3.0
 SAYFA_SLEEP = (60, 120)
 PIPELINE_SLEEP = (60, 120)
 GUNLUK_LIKER_LIMIT = 300
@@ -64,7 +65,7 @@ AG_AG_LIMIT_MAX = 5000  # "Tümü" seçilse bile en fazla bu kadar üye çekilir
 AG_PAGE_SIZE = 200  # sayfa başına üye; her sayfa arasında NETWORK_SLEEP uygulanır
 AG_GUNLUK_PROFIL_LIMIT = 1000  # günde en fazla bio zenginleştirme isteği
 AG_PROFIL_SLEEP = (2, 4)  # her paralel işçinin istekleri arası bekleme (sn)
-AG_PARALEL_SAYISI = 3  # aynı anda kullanılan bağımsız Instagram client sayısı
+AG_PARALEL_SAYISI = 1  # aynı session tek hesap olduğundan varsayılan 1; >1 olsa da global throttle sınırlıdır
 AG_PARTI_BOYUTU = 10  # her turda paralel işlenecek profil sayısı
 
 # KVKK ve sabit uyarı
