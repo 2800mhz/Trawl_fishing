@@ -209,6 +209,36 @@ def db_yolu() -> Path:
     return aktif_dizin() / "app.db"
 
 
+def veritabani_yollari() -> list[Path]:
+    """Profil 1, kayıtlı çalışma alanları ve arşivlerdeki mevcut DB yollarını döner."""
+
+    yollar: list[Path] = []
+    gorulen: set[Path] = set()
+
+    def _ekle(yol: Path) -> None:
+        if not yol.exists():
+            return
+        cozum = yol.resolve()
+        if cozum in gorulen:
+            return
+        gorulen.add(cozum)
+        yollar.append(yol)
+
+    _ekle(DATA_DIR / "app.db")
+    for kayit in _kayitlar().get("profiles", []):
+        if kayit.get("id") == PROFIL1_ID:
+            continue
+        try:
+            _ekle(_dizin_coz(kayit) / "app.db")
+        except ValueError:
+            continue
+    if ARSIV_DIR.exists():
+        for klasor in sorted(ARSIV_DIR.iterdir()):
+            if klasor.is_dir():
+                _ekle(klasor / "app.db")
+    return yollar
+
+
 def prompts_yolu() -> Path:
     return aktif_dizin() / "prompts.yaml"
 

@@ -14,6 +14,8 @@ from config import (
     GUNLUK_TOKEN_LIMIT,
     KVKK_UYARISI,
     TAKIP_LISTE_GUVEN_ESIK,
+    YASAKLI_CIKARIM_PROMPT,
+    ZORUNLU_SEMA_EKI,
 )
 from modules import profil, ui, vlm_analyzer
 
@@ -93,6 +95,22 @@ with prompt_tab:
             "data and caches are unaffected.",
         )
     )
+    with st.expander(
+        ui.t(
+            "Kod tarafından zorunlu sistem eki (salt okunur)",
+            "Mandatory system suffix enforced by code (read-only)",
+        ),
+        expanded=False,
+    ):
+        st.caption(
+            ui.t(
+                "Bu metin kayıtlı prompt dosyasına yazılmaz; her VLM çağrısında "
+                "sistem promptuna otomatik eklenir ve arayüzden değiştirilemez.",
+                "This text is not written into saved prompt files; it is appended "
+                "automatically to every VLM call and cannot be edited from the UI.",
+            )
+        )
+        st.code(f"{YASAKLI_CIKARIM_PROMPT}\n\n{ZORUNLU_SEMA_EKI}", language="text")
 
     # 1. Hedef persona ve güven skalası
     st.subheader(ui.t("1. Hedef kitle ve güven ölçütü", "1. Target audience and trust criteria"))

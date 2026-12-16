@@ -21,6 +21,7 @@ Her sinyali AYRI değerlendir, sonra sentezle:
 Sadece geçerli JSON döndür:
 {
   "hesap_tipi": "gercek_kisi | isletme_marka | tema_sayfasi | bot_supheli | belirsiz",
+  "hesap_tipi_guven": 0.0,
   "cinsiyet": "kadin | erkek | belirsiz",
   "cinsiyet_guven": 0.0,
   "postlar_cinsiyet": "kadin | erkek | belirsiz",
@@ -54,6 +55,7 @@ Kurallar:
 Sadece geçerli JSON döndür:
 {
   "hesap_tipi": "gercek_kisi | isletme_marka | tema_sayfasi | bot_supheli | belirsiz",
+  "hesap_tipi_guven": 0.0,
   "cinsiyet": "kadin | erkek | belirsiz",
   "cinsiyet_guven": 0.0,
   "yas_araligi": "18-24 | 25-30 | 31-40 | 40+ | belirsiz",
@@ -62,6 +64,13 @@ Sadece geçerli JSON döndür:
   "gerekce": "...",
   "kisisel_not": "..."
 }"""
+
+
+def _guven_float(deger: Any) -> float:
+    try:
+        return round(max(0.0, min(1.0, float(deger if deger is not None else 0.0))), 3)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def butce_tahmini(kullanici_sayisi: int, mod: str = "dengeli") -> dict[str, Any]:
@@ -124,6 +133,7 @@ def pass1_analiz(client: Any | None, username: str, model: str | None = None) ->
             {
                 "username": temiz_user,
                 "hesap_tipi": "bot_supheli",
+                "hesap_tipi_guven": round(float(bot_bilgi["bot_skoru"]), 3),
                 "gerceklik_skoru": round(1.0 - bot_bilgi["bot_skoru"], 3),
                 "vlm_cinsiyet": "belirsiz",
                 "vlm_cinsiyet_guven": 0.0,
@@ -137,14 +147,25 @@ def pass1_analiz(client: Any | None, username: str, model: str | None = None) ->
         location_engine.analiz_et(temiz_user, kaydet=True)
         return {"username": temiz_user, "pass": 1, "erken_bot_cikis": True, **bot_bilgi}
 
-    sonuc = vlm_analyzer.temel_analiz(client, temiz_user, model=model, force=False)
+    sonuc = vlm_analyzer.temel_analiz(client, temiz_user, model=model, force=False) or {}
     guncel_k = db.kullanici_al(temiz_user) or kullanici
     bot_bilgi = quality.bot_skoru_hesapla(guncel_k, postlar=postlar, pp_tipi=guncel_k.get("pp_tipi"))
     sinyaller = _sinyaller_topla(guncel_k)
     celiski = quality.celiski_matrisi_hesapla(sinyaller)
 
+    hesap_tipi = sonuc.get("hesap_tipi")
+    if hesap_tipi is None:
+        hesap_tipi = guncel_k.get("hesap_tipi")
+    hesap_tipi = hesap_tipi or "belirsiz"
+    hesap_tipi_guven_ham = sonuc.get("hesap_tipi_guven")
+    if hesap_tipi_guven_ham is None:
+        hesap_tipi_guven_ham = guncel_k.get("hesap_tipi_guven")
+    hesap_tipi_guven = _guven_float(hesap_tipi_guven_ham)
+
     guncelleme: dict[str, Any] = {
         "username": temiz_user,
+        "hesap_tipi": hesap_tipi,
+        "hesap_tipi_guven": hesap_tipi_guven,
         "pass1_ts": db.utc_simdi(),
         "sinyal_json": json.dumps(sinyaller, ensure_ascii=False),
         "celiski_skoru": celiski["celiski_skoru"],
@@ -157,14 +178,26 @@ def pass1_analiz(client: Any | None, username: str, model: str | None = None) ->
         guncelleme["vlm_cinsiyet_guven"] = round(min(float(guncel_k.get("vlm_cinsiyet_guven") or 0), 0.45), 3)
     db.kullanici_upsert(guncelleme)
     location_engine.analiz_et(temiz_user, kaydet=True)
+
+    if guncelleme.get("vlm_cinsiyet") is not None:
+        cinsiyet = guncelleme["vlm_cinsiyet"]
+    else:
+        cinsiyet = sonuc.get("cinsiyet")
+    if guncelleme.get("vlm_cinsiyet_guven") is not None:
+        guven = guncelleme["vlm_cinsiyet_guven"]
+    else:
+        guven = sonuc.get("cinsiyet_guven")
     return {
         "username": temiz_user,
         "pass": 1,
-        "cinsiyet": guncelleme.get("vlm_cinsiyet") or sonuc.get("cinsiyet"),
-        "guven": guncelleme.get("vlm_cinsiyet_guven") or sonuc.get("cinsiyet_guven"),
-        "hesap_tipi": sonuc.get("hesap_tipi"),
+        "cinsiyet": cinsiyet,
+        "guven": guven,
+        "hesap_tipi": hesap_tipi,
+        "hesap_tipi_guven": hesap_tipi_guven,
         "celiski_skoru": celiski["celiski_skoru"],
         "bot_skoru": bot_bilgi["bot_skoru"],
+        "prompt_hash": sonuc.get("prompt_hash"),
+        "model": sonuc.get("model"),
     }
 
 
@@ -226,12 +259,13 @@ def pass2_analiz(client: Any | None, username: str, model: str | None = None) ->
     )
 
     secili_model = model or vlm_analyzer._model_al()
-    tahmini = vlm_analyzer._token_tahmin(f"{PASS2_SYSTEM_PROMPT}\n{user_prompt}", len(image_urls))
+    etkin_sistem = vlm_analyzer.sistem_promptu_etkin(PASS2_SYSTEM_PROMPT)
+    tahmini = vlm_analyzer._token_tahmin(f"{etkin_sistem}\n{user_prompt}", len(image_urls))
     vlm_analyzer._butce_kontrol(tahmini)
 
     res = vlm_analyzer._fal_cagri_hesapli(
         secili_model,
-        PASS2_SYSTEM_PROMPT,
+        etkin_sistem,
         user_prompt,
         image_urls,
         max_tokens=900,
@@ -257,11 +291,15 @@ def pass2_analiz(client: Any | None, username: str, model: str | None = None) ->
     if celiski["celiski_var"]:
         final_cins = "belirsiz"
         final_guv = min(final_guv, 0.45)
+    hesap_tipi = str(veri.get("hesap_tipi") or kullanici.get("hesap_tipi") or "belirsiz")
+    hesap_tipi_guven = _guven_float(veri.get("hesap_tipi_guven"))
+    prompt_hash = vlm_analyzer.prompt_hash_hesapla(PASS2_SYSTEM_PROMPT, persona["prompt"])
 
     db.kullanici_upsert(
         {
             "username": temiz_user,
-            "hesap_tipi": veri.get("hesap_tipi") or kullanici.get("hesap_tipi") or "belirsiz",
+            "hesap_tipi": hesap_tipi,
+            "hesap_tipi_guven": hesap_tipi_guven,
             "vlm_cinsiyet": final_cins,
             "vlm_cinsiyet_guven": round(final_guv, 3),
             "vlm_yas_araligi": veri.get("yas_araligi") or kullanici.get("vlm_yas_araligi") or "belirsiz",
@@ -273,12 +311,24 @@ def pass2_analiz(client: Any | None, username: str, model: str | None = None) ->
             "celiski_notu": celiski["celiski_notu"] or str(veri.get("celiski_notu") or ""),
             "bot_skoru": bot_bilgi["bot_skoru"],
             "bot_alt_sinyaller": json.dumps(bot_bilgi, ensure_ascii=False),
+            "prompt_hash": prompt_hash,
+            "model": secili_model,
             "pass2_ts": db.utc_simdi(),
         }
     )
     location_engine.analiz_et(temiz_user, kaydet=True)
     interpreter.anlati_uret(temiz_user, kaydet=True)
-    return {"username": temiz_user, "pass": 2, "cinsiyet": final_cins, "guven": final_guv, **celiski}
+    return {
+        "username": temiz_user,
+        "pass": 2,
+        "cinsiyet": final_cins,
+        "guven": final_guv,
+        "hesap_tipi": hesap_tipi,
+        "hesap_tipi_guven": hesap_tipi_guven,
+        "prompt_hash": prompt_hash,
+        "model": secili_model,
+        **celiski,
+    }
 
 
 def pass3_uzman_analiz(client: Any | None, username: str, model: str | None = None) -> dict[str, Any]:
@@ -309,12 +359,13 @@ def pass3_uzman_analiz(client: Any | None, username: str, model: str | None = No
 
     secili_model = model or FAL_MODEL_KALITE
     user_prompt = f"Çelişkili profilin tüm sinyalleri:\n{json.dumps(tum_sinyaller, ensure_ascii=False, indent=2)[:6500]}"
-    tahmini = vlm_analyzer._token_tahmin(f"{PASS3_SYSTEM_PROMPT}\n{user_prompt}", 0)
+    etkin_sistem = vlm_analyzer.sistem_promptu_etkin(PASS3_SYSTEM_PROMPT)
+    tahmini = vlm_analyzer._token_tahmin(f"{etkin_sistem}\n{user_prompt}", 0)
     vlm_analyzer._butce_kontrol(tahmini)
 
     res = vlm_analyzer._fal_cagri_hesapli(
         secili_model,
-        PASS3_SYSTEM_PROMPT,
+        etkin_sistem,
         user_prompt,
         [],
         max_tokens=700,
@@ -322,10 +373,14 @@ def pass3_uzman_analiz(client: Any | None, username: str, model: str | None = No
         islem_tipi="pass3",
     )
     veri = vlm_analyzer._json_cikar(vlm_analyzer._output_al(res))
+    hesap_tipi = str(veri.get("hesap_tipi") or kullanici.get("hesap_tipi") or "belirsiz")
+    hesap_tipi_guven = _guven_float(veri.get("hesap_tipi_guven"))
+    prompt_hash = vlm_analyzer.prompt_hash_hesapla(PASS3_SYSTEM_PROMPT)
     db.kullanici_upsert(
         {
             "username": temiz_user,
-            "hesap_tipi": veri.get("hesap_tipi") or kullanici.get("hesap_tipi") or "belirsiz",
+            "hesap_tipi": hesap_tipi,
+            "hesap_tipi_guven": hesap_tipi_guven,
             "vlm_cinsiyet": veri.get("cinsiyet") or "belirsiz",
             "vlm_cinsiyet_guven": round(float(veri.get("cinsiyet_guven") or 0.0), 3),
             "vlm_yas_araligi": veri.get("yas_araligi") or kullanici.get("vlm_yas_araligi") or "belirsiz",
@@ -333,12 +388,23 @@ def pass3_uzman_analiz(client: Any | None, username: str, model: str | None = No
             "siniflandirma_gerekcesi": veri.get("gerekce") or "",
             "vlm_kisisel_not": veri.get("kisisel_not") or "",
             "celiski_notu": veri.get("cozulen_celiski") or kullanici.get("celiski_notu") or "",
+            "prompt_hash": prompt_hash,
+            "model": secili_model,
             "uzman_onay": 1,
             "pass3_ts": db.utc_simdi(),
         }
     )
     interpreter.anlati_uret(temiz_user, kaydet=True)
-    return {"username": temiz_user, "pass": 3, "uzman_onay": 1, **veri}
+    return {
+        **veri,
+        "username": temiz_user,
+        "pass": 3,
+        "uzman_onay": 1,
+        "hesap_tipi": hesap_tipi,
+        "hesap_tipi_guven": hesap_tipi_guven,
+        "prompt_hash": prompt_hash,
+        "model": secili_model,
+    }
 
 
 def toplu_siniflandir_v2(
@@ -359,34 +425,44 @@ def toplu_siniflandir_v2(
     tamamlanan = 0
 
     def _calistir(uname: str) -> dict[str, Any] | None:
+        if db.bugun_token_toplam_global() >= GUNLUK_TOKEN_LIMIT:
+            return {"atlandi": "butce"}
         r1 = pass1_analiz(client, uname, model=model)
         if r1.get("erken_bot_cikis"):
             return r1
         if mod == "hizli":
             return r1
 
-        guven = float(r1.get("guven") or 0.0)
-        hesap_tipi = r1.get("hesap_tipi") or "belirsiz"
-        celiski = float(r1.get("celiski_skoru") or 0.0)
-        if guven >= 0.85 and celiski <= 0.30 and hesap_tipi != "belirsiz":
+        hesap_tipi = str(r1.get("hesap_tipi") or "belirsiz")
+        hesap_tipi_guven = _guven_float(r1.get("hesap_tipi_guven"))
+        cinsiyet_guven = _guven_float(r1.get("guven"))
+        celiski = _guven_float(r1.get("celiski_skoru"))
+        if hesap_tipi in ("isletme_marka", "tema_sayfasi", "bot_supheli") and hesap_tipi_guven >= 0.80:
             return r1
-        if hesap_tipi in ("isletme_marka", "bot_supheli") and guven >= 0.80:
+        if hesap_tipi == "gercek_kisi" and cinsiyet_guven >= 0.85 and celiski <= 0.30:
             return r1
 
         r2 = pass2_analiz(client, uname, model=model)
         if mod == "dengeli":
             return r2
 
-        if float(r2.get("celiski_skoru") or 0.0) > 0.30 or float(r2.get("guven") or 0.0) < 0.70:
+        r2_celiski = _guven_float(r2.get("celiski_skoru"))
+        r2_guven = _guven_float(r2.get("guven"))
+        r2_tipi = str(r2.get("hesap_tipi") or hesap_tipi or "belirsiz")
+        if r2_celiski > 0.30 or (r2_tipi == "gercek_kisi" and r2_guven < 0.70):
             return pass3_uzman_analiz(client, uname)
         return r2
 
     durdu_nedeni: str | None = None
     gorev = profil.gorev_sarmala(_calistir)
-    with ThreadPoolExecutor(max_workers=FAL_PARALEL_WORKER) as executor:
+    executor = ThreadPoolExecutor(max_workers=FAL_PARALEL_WORKER)
+    futures: dict[Any, str] = {}
+    islenen: set[Any] = set()
+    try:
         futures = {executor.submit(gorev, u): u for u in kullanicilar}
         for future in as_completed(futures):
             uname = futures[future]
+            islenen.add(future)
             tamamlanan += 1
             hata = None
             try:
@@ -411,6 +487,22 @@ def toplu_siniflandir_v2(
                 for bekleyen in futures:
                     bekleyen.cancel()
                 break
+    finally:
+        executor.shutdown(cancel_futures=True)
+        for future, uname in futures.items():
+            if future in islenen or future.cancelled() or not future.done():
+                continue
+            try:
+                res = future.result()
+            except ig_throttle.IGDurduruldu as exc:
+                if durdu_nedeni is None:
+                    durdu_nedeni = "ig_rate_limited"
+                db.log_yaz("UYARI", "classifier_v2", f"IG devre kesicisi nedeniyle durduruldu: {exc}")
+            except Exception as exc:
+                db.log_yaz("UYARI", "classifier_v2", f"{uname}: {vlm_analyzer._hata_metin(exc)}")
+            else:
+                if res:
+                    sonuclar.append(res)
 
     if durdu_nedeni:
         return {"durdu": durdu_nedeni, "sonuclar": sonuclar}  # type: ignore[return-value]

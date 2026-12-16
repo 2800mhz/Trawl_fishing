@@ -32,6 +32,8 @@ from config import (
     CONFIG_OVERRIDES_PATH,
     DERIN_POST_SAYISI,
     GUNLUK_TOKEN_LIMIT,
+    YASAKLI_CIKARIM_PROMPT,
+    ZORUNLU_SEMA_EKI,
 )
 
 # ------------------------------ Varsayılan promptlar ------------------------------
@@ -42,7 +44,7 @@ VARSAYILAN_PROMPTLAR = {
 ZORUNLU KURALLAR:
 - Yalnızca geçerli JSON döndür; açıklama, markdown veya kod bloğu ekleme.
 - Gelir, maaş, siyaset, parti, seçim, mezhep, köken, cinsellik, sağlık veya suç tahmini yapma.
-- ÖNCELİKLE hesabın gerçek bir birey mi yoksa işletme/marka, mizah/tema sayfası veya bot/sahte hesap mı olduğunu belirle (`hesap_tipi`).
+- ÖNCELİKLE hesabın gerçek bir birey mi yoksa işletme/marka, mizah/tema sayfası veya bot/sahte hesap mı olduğunu belirle (`hesap_tipi`). `hesap_tipi_guven` alanında bu karara duyduğun güveni 0.0-1.0 arasında ver.
 - `pp_tipi` alanını dürüstçe seç: profil fotoğrafında net tek insan yüzü yoksa (`nesne_manzara`, `logo_metin`, `cizim_anime`, `bos_varsayilan`) cinsiyet ve yaş güvenini ASLA yüksek (0.80+) verme; kanıt yoksa `belirsiz` ve düşük güven (0.0 - 0.40) ver.
 - `cinsiyet` yalnızca `kadin`, `erkek`, `belirsiz`.
 - `yas_araligi` yalnızca `18-24`, `25-30`, `31-40`, `40+`, `belirsiz`.
@@ -54,6 +56,7 @@ ZORUNLU KURALLAR:
 JSON şeması:
 {
   "hesap_tipi": "gercek_kisi | isletme_marka | tema_sayfasi | bot_supheli | belirsiz",
+  "hesap_tipi_guven": 0.0,
   "pp_tipi": "tek_kisi_yuz | grup | nesne_manzara | logo_metin | cizim_anime | bos_varsayilan | belirsiz",
   "gerceklik_skoru": 0.0,
   "cinsiyet": "kadin | erkek | belirsiz",
@@ -141,6 +144,7 @@ class VLMOutput(BaseModel):
     """Temel VLM çıktısı."""
 
     hesap_tipi: Literal["gercek_kisi", "isletme_marka", "tema_sayfasi", "bot_supheli", "belirsiz"] = "belirsiz"
+    hesap_tipi_guven: float = Field(default=0.0, ge=0, le=1)
     pp_tipi: Literal["tek_kisi_yuz", "grup", "nesne_manzara", "logo_metin", "cizim_anime", "bos_varsayilan", "belirsiz"] = "belirsiz"
     gerceklik_skoru: float = Field(default=0.5, ge=0, le=1)
     cinsiyet: Literal["kadin", "erkek", "belirsiz"]
@@ -468,6 +472,25 @@ def prompt_sifirla() -> dict[str, Any]:
     )
 
 
+def sistem_promptu_etkin(system_prompt: str) -> str:
+    """Kullanıcı prompt dosyasından bağımsız zorunlu güvenlik ve şema ekini uygular."""
+
+    temel = (system_prompt or "").rstrip()
+    ek = f"{YASAKLI_CIKARIM_PROMPT}\n\n{ZORUNLU_SEMA_EKI}"
+    if temel.endswith(ek):
+        return temel
+    return f"{temel}\n\n{ek}" if temel else ek
+
+
+def prompt_hash_hesapla(system_prompt: str, ek_baglam: str = "") -> str:
+    """Etkin sistem promptu (ve varsa persona bağlamı) için kalıcı izleme hash'i."""
+
+    metin = sistem_promptu_etkin(system_prompt)
+    if ek_baglam:
+        metin = f"{metin}\n\n{ek_baglam}"
+    return hashlib.sha256(metin.encode("utf-8")).hexdigest()
+
+
 def _prompt_doldur(template: str, alanlar: dict[str, str]) -> str:
     sonuc = template
     for key, value in alanlar.items():
@@ -679,6 +702,7 @@ def _temel_dogrula(metin: str) -> VLMOutput:
     try:
         veri = _json_cikar(metin)
         if isinstance(veri, dict):
+            veri.setdefault("hesap_tipi_guven", 0.0)
             veri.setdefault("cinsiyet_guven", 0)
             veri.setdefault("yas_guven", 0)
         return VLMOutput.model_validate(veri)
@@ -764,8 +788,9 @@ def _fal_cagri_tek(model: str, system_prompt: str, user_prompt: str, image_urls:
         if prompt is not None:
             args["prompt"] = prompt
         # FAL_TIMEOUT için sınırlı bekleme; timeout durumunda retry katmanı karar verir.
+        cagri = profil.gorev_sarmala(fal_client.subscribe)
         with ThreadPoolExecutor(max_workers=1) as executor:
-            future = executor.submit(fal_client.subscribe, fal_model, arguments=args, with_logs=False)
+            future = executor.submit(cagri, fal_model, arguments=args, with_logs=False)
             try:
                 result = future.result(timeout=FAL_TIMEOUT)
             except Exception:
@@ -844,14 +869,15 @@ def _fal_cagri_hesapli(
 ) -> dict[str, Any]:
     """Fal.ai çağrısı + 429/timeout retry + `api_kullanim` kaydı."""
 
-    prompt_tam = f"{system_prompt}\n{user_prompt}"
+    etkin_sistem = sistem_promptu_etkin(system_prompt)
+    prompt_tam = f"{etkin_sistem}\n{user_prompt}"
     input_tahmini = _token_tahmin(prompt_tam, len(image_urls))
     son_hata: Exception | None = None
     max_deneme = FAL_RETRY_SAYISI + 1
 
     for deneme in range(max_deneme):
         try:
-            result = _fal_cagri_tek(model, system_prompt, user_prompt, image_urls, max_tokens)
+            result = _fal_cagri_tek(model, etkin_sistem, user_prompt, image_urls, max_tokens)
             output = _output_al(result)
             input_tokens, output_tokens, tahmini = _usage_al(result, prompt_tam, output, len(image_urls))
             db.api_kullanim_ekle(
@@ -1004,6 +1030,10 @@ def temel_analiz(client: Any | None, username: str, model: str | None = None, fo
     model = _model_dogrula(model)
     prompt_veri = prompt_yukle()
     prompt_versiyon = prompt_veri["prompt_versiyon"]
+    persona = persona_ayari_al()
+    prompt_hash = prompt_hash_hesapla(
+        prompt_veri["temel_system"], f"{prompt_veri['temel_user']}\n\n{persona['prompt']}"
+    )
     kullanici = _kullanici_meta_al(client, username)
     pp_url = kullanici.get("pp_url") or ""
     pp_hash = kullanici.get("pp_hash") or ""
@@ -1026,8 +1056,22 @@ def temel_analiz(client: Any | None, username: str, model: str | None = None, fo
     if not force:
         cache = db.vlm_cache_al(cache_key)
         if cache and cache.get("sonuc"):
+            onbellek = cache["sonuc"]
+            if isinstance(onbellek, dict):
+                izleme_hash = onbellek.get("prompt_hash") or prompt_hash
+                izleme_model = onbellek.get("model") or model
+                onbellek["prompt_hash"] = izleme_hash
+                onbellek["model"] = izleme_model
+                izleme: dict[str, Any] = {
+                    "username": username,
+                    "prompt_hash": izleme_hash,
+                    "model": izleme_model,
+                }
+                if onbellek.get("hesap_tipi_guven") is not None:
+                    izleme["hesap_tipi_guven"] = onbellek["hesap_tipi_guven"]
+                db.kullanici_upsert(izleme)
             db.log_yaz("INFO", "vlm", f"Cache kullanıldı: {username}")
-            return cache["sonuc"]
+            return onbellek
 
     full_name = kullanici.get("full_name") or ""
     bio = kullanici.get("bio") or ""
@@ -1045,7 +1089,6 @@ def temel_analiz(client: Any | None, username: str, model: str | None = None, fo
         f"doğrulanmış={bool(kullanici.get('is_verified'))}, "
         f"external_url={external_url or '-'}"
     )
-    persona = persona_ayari_al()
     user_prompt = _prompt_doldur(
         prompt_veri["temel_user"],
         {
@@ -1056,7 +1099,7 @@ def temel_analiz(client: Any | None, username: str, model: str | None = None, fo
             "bio_varliklar": json.dumps(bio_varliklar, ensure_ascii=False),
         },
     ) + f"\n\nAktif Persona & Güven Skalası Kriteri ({persona['preset']}):\n{persona['prompt']}"
-    system_prompt = prompt_veri["temel_system"]
+    system_prompt = sistem_promptu_etkin(prompt_veri["temel_system"])
 
     tahmini = _token_tahmin(f"{system_prompt}\n{user_prompt}", len(image_urls))
     _butce_kontrol(tahmini)
@@ -1110,6 +1153,8 @@ def temel_analiz(client: Any | None, username: str, model: str | None = None, fo
     sonuc_dict = sonuc.model_dump()
     kalibreli = bio_intel.kalibre_et(sonuc_dict, kullanici)
     sonuc_dict.update(kalibreli)
+    sonuc_dict["prompt_hash"] = prompt_hash
+    sonuc_dict["model"] = model
 
     ham_json = "\n\n".join(ham_metinler)
     vlm_ts = db.utc_simdi()
@@ -1119,8 +1164,11 @@ def temel_analiz(client: Any | None, username: str, model: str | None = None, fo
             "username": username,
             "pp_hash": pp_hash,
             "hesap_tipi": kalibreli["hesap_tipi"],
+            "hesap_tipi_guven": kalibreli["hesap_tipi_guven"],
             "gerceklik_skoru": kalibreli["gerceklik_skoru"],
             "pp_tipi": kalibreli["pp_tipi"],
+            "prompt_hash": prompt_hash,
+            "model": model,
             "siniflandirma_gerekcesi": kalibreli["siniflandirma_gerekcesi"],
             "vlm_cinsiyet": kalibreli["cinsiyet"],
             "vlm_cinsiyet_guven": kalibreli["cinsiyet_guven"],
@@ -1306,7 +1354,7 @@ def derin_analiz(client: Any | None, username: str, force: bool = False, model: 
             "captions": _caption_blok(postlar),
         },
     )
-    system_prompt = prompt_veri["derin_system"]
+    system_prompt = sistem_promptu_etkin(prompt_veri["derin_system"])
 
     tahmini = _token_tahmin(f"{system_prompt}\n{user_prompt}", len(image_urls))
     _butce_kontrol(tahmini)
@@ -1511,12 +1559,13 @@ def kapsamli_rapor_uret(
         + json.dumps(baglam, ensure_ascii=False, indent=2)[:7000]
     )
 
-    tahmini = _token_tahmin(f"{RAPOR_SYSTEM_PROMPT}\n{user_prompt}", len(image_urls))
+    etkin_rapor_sistem = sistem_promptu_etkin(RAPOR_SYSTEM_PROMPT)
+    tahmini = _token_tahmin(f"{etkin_rapor_sistem}\n{user_prompt}", len(image_urls))
     _butce_kontrol(tahmini)
 
     result = _fal_cagri_hesapli(
         model,
-        RAPOR_SYSTEM_PROMPT,
+        etkin_rapor_sistem,
         user_prompt,
         image_urls,
         max_tokens=1400,
@@ -1734,11 +1783,12 @@ def llm_kriter_ayikla(
             f"KULLANICI KRİTERİ: {kriter}\n\n"
             f"PROFİL VERİSİ:\n{json.dumps(profil_ozet, ensure_ascii=False, indent=2)}"
         )
-        tahmini = _token_tahmin(f"{KRITER_SYSTEM_PROMPT}\n{user_prompt}", 0)
+        etkin_kriter_sistem = sistem_promptu_etkin(KRITER_SYSTEM_PROMPT)
+        tahmini = _token_tahmin(f"{etkin_kriter_sistem}\n{user_prompt}", 0)
         _butce_kontrol(tahmini)
         result = _fal_cagri_hesapli(
             secili_model,
-            KRITER_SYSTEM_PROMPT,
+            etkin_kriter_sistem,
             user_prompt,
             [],
             max_tokens=450,

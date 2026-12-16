@@ -195,6 +195,13 @@ def varlik_arastir(
 # ------------------------------ Güven & İnsan Sınıflandırma Kalibrasyonu ------------------------------
 
 
+def _guven_sinirla(deger: Any) -> float:
+    try:
+        return max(0.0, min(1.0, float(deger if deger is not None else 0.0)))
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def kalibre_et(
     vlm_sonuc: dict[str, Any],
     kullanici: dict[str, Any],
@@ -219,6 +226,7 @@ def kalibre_et(
     yas_guven = float(vlm_sonuc.get("yas_guven") or 0.0)
     pp_tipi = vlm_sonuc.get("pp_tipi") or "belirsiz"
     hesap_tipi = vlm_sonuc.get("hesap_tipi") or "belirsiz"
+    hesap_tipi_guven = _guven_sinirla(vlm_sonuc.get("hesap_tipi_guven"))
     gerceklik_skoru = float(vlm_sonuc.get("gerceklik_skoru") or 0.5)
 
     nedenler: list[str] = []
@@ -227,12 +235,16 @@ def kalibre_et(
     if is_business or sayfa_ipucu or pp_tipi == "logo_metin":
         if hesap_tipi in ("belirsiz", "gercek_kisi") and (is_business or pp_tipi == "logo_metin"):
             hesap_tipi = "isletme_marka" if is_business else "tema_sayfasi"
+        if hesap_tipi in ("isletme_marka", "tema_sayfasi"):
+            hesap_tipi_guven = max(hesap_tipi_guven, 0.85)
         gerceklik_skoru = min(gerceklik_skoru, 0.40)
         nedenler.append("İşletme/marka veya logo/sayfa sinyali mevcut")
 
     if pp_tipi == "tek_kisi_yuz" and not sayfa_ipucu and not is_business:
         if hesap_tipi == "belirsiz":
             hesap_tipi = "gercek_kisi"
+        if hesap_tipi == "gercek_kisi":
+            hesap_tipi_guven = max(hesap_tipi_guven, 0.70)
         gerceklik_skoru = max(gerceklik_skoru, 0.72)
         nedenler.append("Profil fotoğrafında tek gerçek kişi yüzü tespit edildi")
     elif pp_tipi in ("nesne_manzara", "cizim_anime", "bos_varsayilan"):
@@ -250,6 +262,7 @@ def kalibre_et(
     # Bot / spam sinyali
     if following_count > 1500 and follower_count < 150 and not bio.strip():
         hesap_tipi = "bot_supheli"
+        hesap_tipi_guven = max(hesap_tipi_guven, 0.85)
         gerceklik_skoru = min(gerceklik_skoru, 0.25)
         nedenler.append("Yüksek takip / düşük takipçi ve boş bio (bot/spam şüphesi)")
 
@@ -296,6 +309,7 @@ def kalibre_et(
         "yas_araligi": yas_araligi,
         "yas_guven": round(max(0.0, min(1.0, yas_guven)), 3),
         "hesap_tipi": hesap_tipi,
+        "hesap_tipi_guven": round(hesap_tipi_guven, 3),
         "pp_tipi": pp_tipi,
         "gerceklik_skoru": round(max(0.0, min(1.0, gerceklik_skoru)), 3),
         "siniflandirma_gerekcesi": birlesik_gerekce,

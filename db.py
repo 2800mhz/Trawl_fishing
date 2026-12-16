@@ -7,7 +7,7 @@ import sqlite3
 import threading
 import time
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -46,8 +46,11 @@ KULLANICI_KOLONLARI = {
     "vlm_ham_json",
     "vlm_ts",
     "hesap_tipi",
+    "hesap_tipi_guven",
     "gerceklik_skoru",
     "pp_tipi",
+    "prompt_hash",
+    "model",
     "siniflandirma_gerekcesi",
     "bio_varliklar",
     "bio_arastirma",
@@ -169,8 +172,11 @@ CREATE TABLE IF NOT EXISTS kullanicilar(
     vlm_ts TIMESTAMP,
 
     hesap_tipi TEXT,
+    hesap_tipi_guven REAL,
     gerceklik_skoru REAL,
     pp_tipi TEXT,
+    prompt_hash TEXT,
+    model TEXT,
     siniflandirma_gerekcesi TEXT,
     bio_varliklar TEXT,
     bio_arastirma TEXT,
@@ -365,8 +371,11 @@ def _islem():
 YENI_KULLANICI_KOLONLARI: dict[str, str] = {
     "ig_pk": "TEXT",
     "hesap_tipi": "TEXT",
+    "hesap_tipi_guven": "REAL",
     "gerceklik_skoru": "REAL",
     "pp_tipi": "TEXT",
+    "prompt_hash": "TEXT",
+    "model": "TEXT",
     "siniflandirma_gerekcesi": "TEXT",
     "bio_varliklar": "TEXT",
     "bio_arastirma": "TEXT",
@@ -407,36 +416,153 @@ YENI_LIKER_KOLONLARI: dict[str, str] = {
 }
 
 
-def kur() -> None:
-    """Şemayı idempotent olarak oluşturur ve eksik kolonları migre eder."""
+def yedek_al(db_yolu: Path | None = None) -> Path | None:
+    """SQLite veritabanının tutarlı bir kopyasını alır; dosya yoksa ``None`` döner."""
 
-    with _islem() as conn:
-        conn.executescript(SEMA)
+    kaynak = Path(db_yolu) if db_yolu is not None else profil.db_yolu()
+    if not kaynak.exists() or kaynak.stat().st_size == 0:
+        return None
+    damga = datetime.now(UTC).strftime("%Y%m%d_%H%M%S_%f")
+    hedef = kaynak.with_name(f"{kaynak.name}.bak_{damga}")
+    try:
+        src = sqlite3.connect(kaynak)
+        dst = sqlite3.connect(hedef)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+    except Exception:
+        try:
+            hedef.unlink()
+        except OSError:
+            pass
+        raise
+    return hedef
+
+
+_SEMA_TABLOLARI = {
+    "hedef_sayfalar",
+    "likerler",
+    "kullanicilar",
+    "postlar",
+    "tagged_postlar",
+    "network",
+    "segmentler",
+    "api_kullanim",
+    "vlm_cache",
+    "log",
+    "yorumcular",
+}
+
+
+def _schema_migrasyonu_gerekli(yol: Path) -> bool:
+    """Mevcut DB'de eklenecek tablo/kolon var mı önceden kontrol eder (yazma yapmaz)."""
+
+    if not yol.exists() or yol.stat().st_size == 0:
+        return False
+    try:
+        conn = sqlite3.connect(yol, timeout=5)
+    except sqlite3.Error:
+        return False
+    try:
+        tablolar = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if not tablolar:
+            return False
+        if not _SEMA_TABLOLARI.issubset(tablolar):
+            return True
         mevcut = {
-            row["name"]
-            for row in conn.execute("PRAGMA table_info(kullanicilar)").fetchall()
+            row[1] for row in conn.execute("PRAGMA table_info(kullanicilar)").fetchall()
         }
-        for kolon, tip in YENI_KULLANICI_KOLONLARI.items():
-            if kolon not in mevcut:
-                conn.execute(f"ALTER TABLE kullanicilar ADD COLUMN {kolon} {tip}")
-
+        if not set(YENI_KULLANICI_KOLONLARI).issubset(mevcut):
+            return True
         mevcut_liker = {
-            row["name"]
-            for row in conn.execute("PRAGMA table_info(likerler)").fetchall()
+            row[1] for row in conn.execute("PRAGMA table_info(likerler)").fetchall()
         }
-        for kolon, tip in YENI_LIKER_KOLONLARI.items():
-            if kolon not in mevcut_liker:
-                conn.execute(f"ALTER TABLE likerler ADD COLUMN {kolon} {tip}")
-
+        if not set(YENI_LIKER_KOLONLARI).issubset(mevcut_liker):
+            return True
         hedef_kolonlar = {
-            row["name"]
-            for row in conn.execute("PRAGMA table_info(hedef_sayfalar)").fetchall()
+            row[1] for row in conn.execute("PRAGMA table_info(hedef_sayfalar)").fetchall()
         }
         if "gunluk_liker_limit" not in hedef_kolonlar:
-            conn.execute(
-                "ALTER TABLE hedef_sayfalar ADD COLUMN gunluk_liker_limit INTEGER DEFAULT 0"
-            )
-    log_yaz("INFO", "db", "Veritabanı şeması hazır.")
+            return True
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
+    return False
+
+
+def _sema_uygula(conn: sqlite3.Connection) -> None:
+    """Şemayı ve eksik kolon migrasyonlarını verilen bağlantıya uygular."""
+
+    conn.executescript(SEMA)
+    mevcut = {
+        row["name"] for row in conn.execute("PRAGMA table_info(kullanicilar)").fetchall()
+    }
+    for kolon, tip in YENI_KULLANICI_KOLONLARI.items():
+        if kolon not in mevcut:
+            conn.execute(f"ALTER TABLE kullanicilar ADD COLUMN {kolon} {tip}")
+
+    mevcut_liker = {
+        row["name"] for row in conn.execute("PRAGMA table_info(likerler)").fetchall()
+    }
+    for kolon, tip in YENI_LIKER_KOLONLARI.items():
+        if kolon not in mevcut_liker:
+            conn.execute(f"ALTER TABLE likerler ADD COLUMN {kolon} {tip}")
+
+    hedef_kolonlar = {
+        row["name"] for row in conn.execute("PRAGMA table_info(hedef_sayfalar)").fetchall()
+    }
+    if "gunluk_liker_limit" not in hedef_kolonlar:
+        conn.execute(
+            "ALTER TABLE hedef_sayfalar ADD COLUMN gunluk_liker_limit INTEGER DEFAULT 0"
+        )
+
+
+def kur(db_yolu: Path | None = None) -> None:
+    """Şemayı idempotent olarak oluşturur ve eksik kolonları migre eder.
+
+    ``db_yolu`` verilmezse aktif çalışma alanının DB'si kullanılır. Arşiv gibi
+    kayıt defterinde olmayan DB'ler için hedef yol açıkça geçilebilir.
+    """
+
+    hedef = Path(db_yolu) if db_yolu is not None else profil.db_yolu()
+    migrasyon_yedek: Path | None = None
+    if _schema_migrasyonu_gerekli(hedef):
+        migrasyon_yedek = yedek_al(hedef)
+
+    if db_yolu is None:
+        with _islem() as conn:
+            _sema_uygula(conn)
+    else:
+        hedef.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(hedef, timeout=30)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA busy_timeout=30000")
+            with conn:
+                _sema_uygula(conn)
+                if migrasyon_yedek is not None:
+                    conn.execute(
+                        "INSERT INTO log(seviye, modul, mesaj) VALUES (?, ?, ?)",
+                        ("INFO", "db", f"Şema migrasyonu öncesi yedek alındı: {migrasyon_yedek.name}"),
+                    )
+                conn.execute(
+                    "INSERT INTO log(seviye, modul, mesaj) VALUES (?, ?, ?)",
+                    ("INFO", "db", "Veritabanı şeması hazır."),
+                )
+        finally:
+            conn.close()
+
+    if db_yolu is None:
+        if migrasyon_yedek is not None:
+            log_yaz("INFO", "db", f"Şema migrasyonu öncesi yedek alındı: {migrasyon_yedek.name}")
+        log_yaz("INFO", "db", "Veritabanı şeması hazır.")
 
 
 def _dict(row: sqlite3.Row | None) -> dict[str, Any] | None:

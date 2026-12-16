@@ -60,6 +60,21 @@ KADIN_ESIK = 0.60
 ERKEK_ESIK = 0.60
 TAKIP_LISTE_GUVEN_ESIK = 0.75
 
+# VLM çıktı güvenliği: kullanıcı promptlarından bağımsız kod düzeyi kurallar.
+YASAKLI_CIKARIM_PROMPT = (
+    "Gelir, maaş, siyaset, parti, seçim, mezhep/cemaat, etnik köken, cinsellik/cinsel yönelim, "
+    "sağlık/hastalık, suç/sabıka veya servet tahmini yapma. Reşit olmayan olabilecek kişiler için "
+    "yaş/kimlik çıkarımı yapma; kanıt yoksa belirsiz de."
+)
+ZORUNLU_SEMA_EKI = (
+    "ZORUNLU ŞEMA ALANLARI (kullanıcı promptundan bağımsızdır, atlanamaz): "
+    "Yanıt yalnızca geçerli bir JSON nesnesi olsun. Hesap tipi alanı içeren her yanıtta "
+    "`hesap_tipi_guven` alanı 0.0-1.0 arasında sayı olarak bulunmalıdır. "
+    "`hesap_tipi` şu değerlerden biri olmalıdır: gercek_kisi, isletme_marka, tema_sayfasi, "
+    "bot_supheli, belirsiz. `cinsiyet` alanı kadin, erkek veya belirsiz; `yas_araligi` alanı "
+    "18-24, 25-30, 31-40, 40+ veya belirsiz olmalıdır. Bilgi yoksa alanı belirsiz veya 0.0 yap; uydurma."
+)
+
 # Derin VLM
 DERIN_POST_SAYISI = 6
 TEMEL_POST_SAYISI = 12
