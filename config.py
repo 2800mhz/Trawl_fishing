@@ -79,6 +79,9 @@ ZORUNLU_SEMA_EKI = (
 DERIN_POST_SAYISI = 6
 TEMEL_POST_SAYISI = 12
 
+# Pass 3 girdisi üst sınırı (karakter); aşılırsa düşük öncelikli alanlar küçültülür.
+PASS3_GIRDI_LIMIT = 6500
+
 # Pipeline
 DISCOVERY_POST_SAYISI = 5
 COLLECTOR_POST_SAYISI = 12

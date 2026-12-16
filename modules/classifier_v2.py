@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 import db
-from config import FAL_MODEL_KALITE, FAL_PARALEL_WORKER, GUNLUK_TOKEN_LIMIT
+from config import FAL_MODEL_KALITE, FAL_PARALEL_WORKER, GUNLUK_TOKEN_LIMIT, PASS3_GIRDI_LIMIT
 from modules import bio_intel, bio_parser, ig_throttle, interpreter, location_engine, profil, quality, vlm_analyzer
 
 PASS2_SYSTEM_PROMPT = """Sen bir OSINT analistisin. Sana profil fotoğrafı + bio + kullanıcının son paylaşım görselleri ve caption'ları verilecek. ÇOK KATMANLI analiz yap.
@@ -331,6 +332,166 @@ def pass2_analiz(client: Any | None, username: str, model: str | None = None) ->
     }
 
 
+def _kompakt_json(veri: Any) -> str:
+    return json.dumps(veri, ensure_ascii=False, separators=(",", ":"))
+
+
+def _metin_kirp(metin: str, azami: int) -> str:
+    if len(metin) <= azami:
+        return metin
+    if azami <= 0:
+        return ""
+    if azami == 1:
+        return "…"
+    return metin[: azami - 1] + "…"
+
+
+def _post_gorsel_kucult(veri: Any, metin_limiti: int, liste_limiti: int) -> Any:
+    if isinstance(veri, dict):
+        return {
+            k: _post_gorsel_kucult(v, metin_limiti, liste_limiti) for k, v in veri.items()
+        }
+    if isinstance(veri, list):
+        return [
+            _post_gorsel_kucult(v, metin_limiti, liste_limiti)
+            for v in veri[: max(0, liste_limiti)]
+        ]
+    if isinstance(veri, str):
+        return _metin_kirp(veri, max(0, metin_limiti))
+    return veri
+
+
+def _genel_kucult(veri: Any, metin_limiti: int, liste_limiti: int) -> Any:
+    if isinstance(veri, dict):
+        return {
+            k: _genel_kucult(v, metin_limiti, liste_limiti) for k, v in veri.items()
+        }
+    if isinstance(veri, list):
+        return [
+            _genel_kucult(v, metin_limiti, liste_limiti)
+            for v in veri[: max(0, liste_limiti)]
+        ]
+    if isinstance(veri, str):
+        return _metin_kirp(veri, max(0, metin_limiti))
+    return veri
+
+
+def _dil_orani_kucult(veri: dict[str, Any], adet: int) -> dict[str, Any]:
+    def _puan(deger: Any) -> float:
+        try:
+            return float(deger)
+        except (TypeError, ValueError):
+            return 0.0
+
+    siralanmis = sorted(veri.items(), key=lambda kv: _puan(kv[1]), reverse=True)
+    return dict(siralanmis[: max(0, adet)])
+
+
+def _pass3_girdi_metni(tum_sinyaller: dict[str, Any], limit: int | None = None) -> str:
+    """Pass 3 girdisini kompakt JSON yapar; gerekirse düşük öncelikli alanları küçültür.
+
+    `konum_7_katman` hiçbir aşamada kısaltılmaz veya kaldırılmaz. Çıktı her
+    durumda geçerli JSON'dur; string dilimleme yapılmaz.
+    """
+
+    azami = int(PASS3_GIRDI_LIMIT if limit is None else limit)
+    veri = copy.deepcopy(tum_sinyaller)
+    kirpilanlar: list[str] = []
+
+    def _ekle(alan: str) -> None:
+        if alan not in kirpilanlar:
+            kirpilanlar.append(alan)
+
+    def _uzunluk() -> int:
+        return len(_kompakt_json(veri))
+
+    if _uzunluk() > azami and "post_gorsel_vlm" in veri:
+        for metin_limiti, liste_limiti in ((400, 8), (200, 4), (80, 2), (40, 1), (0, 0)):
+            if _uzunluk() <= azami:
+                break
+            eski = veri.get("post_gorsel_vlm")
+            yeni = _post_gorsel_kucult(eski, metin_limiti, liste_limiti)
+            if yeni != eski:
+                veri["post_gorsel_vlm"] = yeni
+                _ekle("post_gorsel_vlm")
+        if _uzunluk() > azami and veri.get("post_gorsel_vlm") not in ({}, [], None, ""):
+            veri["post_gorsel_vlm"] = {}
+            _ekle("post_gorsel_vlm")
+
+    if _uzunluk() > azami and isinstance(veri.get("top_hashtagler"), list):
+        for adet in (10, 5, 2, 1, 0):
+            if _uzunluk() <= azami:
+                break
+            liste = veri.get("top_hashtagler")
+            if not isinstance(liste, list):
+                break
+            yeni = liste[:adet]
+            if yeni != liste:
+                veri["top_hashtagler"] = yeni
+                _ekle("top_hashtagler")
+
+    if _uzunluk() > azami and isinstance(veri.get("dil_orani"), dict):
+        for adet in (3, 1, 0):
+            if _uzunluk() <= azami:
+                break
+            eski = veri.get("dil_orani")
+            if not isinstance(eski, dict):
+                break
+            yeni = _dil_orani_kucult(eski, adet)
+            if yeni != eski:
+                veri["dil_orani"] = yeni
+                _ekle("dil_orani")
+
+    if _uzunluk() > azami and isinstance(veri.get("bio"), str):
+        for azami_uzunluk in (500, 200, 80, 20, 0):
+            if _uzunluk() <= azami:
+                break
+            eski = veri.get("bio") or ""
+            yeni = _metin_kirp(eski, azami_uzunluk)
+            if yeni != eski:
+                veri["bio"] = yeni
+                _ekle("bio")
+
+    if _uzunluk() > azami:
+        for metin_limiti, liste_limiti in ((200, 5), (80, 2), (20, 1), (0, 0)):
+            if _uzunluk() <= azami:
+                break
+            for alan in list(veri.keys()):
+                if alan == "konum_7_katman":
+                    continue
+                eski = veri.get(alan)
+                yeni = _genel_kucult(eski, metin_limiti, liste_limiti)
+                if yeni != eski:
+                    veri[alan] = yeni
+                    _ekle(alan)
+
+    if _uzunluk() > azami:
+        for alan in list(veri.keys()):
+            if alan == "konum_7_katman" or _uzunluk() <= azami:
+                continue
+            eski = veri.get(alan)
+            if isinstance(eski, str):
+                veri[alan] = ""
+            elif isinstance(eski, list):
+                veri[alan] = []
+            elif isinstance(eski, dict):
+                veri[alan] = {}
+            elif eski is not None:
+                veri[alan] = None
+            else:
+                continue
+            if veri[alan] != eski:
+                _ekle(alan)
+
+    if kirpilanlar:
+        db.log_yaz(
+            "UYARI",
+            "classifier_v2",
+            f"pass3 girdisi kırpıldı: [{', '.join(kirpilanlar)}]",
+        )
+    return _kompakt_json(veri)
+
+
 def pass3_uzman_analiz(client: Any | None, username: str, model: str | None = None) -> dict[str, Any]:
     """PASS 3: Çelişkili/kritik profiller için TÜM sinyalleri sentezleyen uzman dedektif pass'i."""
 
@@ -358,7 +519,7 @@ def pass3_uzman_analiz(client: Any | None, username: str, model: str | None = No
     }
 
     secili_model = model or FAL_MODEL_KALITE
-    user_prompt = f"Çelişkili profilin tüm sinyalleri:\n{json.dumps(tum_sinyaller, ensure_ascii=False, indent=2)[:6500]}"
+    user_prompt = f"Çelişkili profilin tüm sinyalleri:\n{_pass3_girdi_metni(tum_sinyaller)}"
     etkin_sistem = vlm_analyzer.sistem_promptu_etkin(PASS3_SYSTEM_PROMPT)
     tahmini = vlm_analyzer._token_tahmin(f"{etkin_sistem}\n{user_prompt}", 0)
     vlm_analyzer._butce_kontrol(tahmini)
