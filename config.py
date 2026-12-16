@@ -7,7 +7,14 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-load_dotenv()
+
+def yukle() -> None:
+    """`.env` dosyasını yükler."""
+
+    load_dotenv()
+
+
+yukle()
 
 BASE_DIR = Path(__file__).parent
 DATA_DIR = BASE_DIR / "data"
@@ -40,6 +47,8 @@ PROFIL_SLEEP = (20, 45)
 POST_SLEEP = (5, 10)
 NETWORK_SLEEP = (3, 6)
 IG_MIN_ARALIK_SN = 3.0
+SESSION_DOGRULAMA_ARALIK_DK = 30
+SESSION_BASARISIZ_COOLDOWN_SN = 60
 SAYFA_SLEEP = (60, 120)
 PIPELINE_SLEEP = (60, 120)
 GUNLUK_LIKER_LIMIT = 300

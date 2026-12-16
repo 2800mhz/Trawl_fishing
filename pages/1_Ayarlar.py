@@ -1,5 +1,7 @@
 """Ayarlar: Instagram login, session ve log."""
 
+# ruff: noqa: N999
+
 from __future__ import annotations
 
 import pandas as pd
@@ -8,13 +10,40 @@ import streamlit as st
 import db
 import ig_client
 from config import KVKK_UYARISI
-from modules import ui
+from modules import ig_throttle, ui
 
 ui.tema_uygula()
 st.title(ui.t("Ayarlar", "Settings"))
 st.warning(ui.t(KVKK_UYARISI, "This tool collects personal data (OSINT). Usage responsibility belongs to the user."))
 
 db.kur()
+
+
+def _hata_mesaji(hata_tipi: str, hata: str) -> str:
+    """Session hata tipine göre kullanıcıya gösterilecek metni döner."""
+
+    if hata_tipi == "RATE_LIMIT":
+        return ui.t(
+            "Instagram geçici olarak istekleri sınırladı. 15-30 dakika bekleyip tekrar deneyin.",
+            "Instagram is temporarily rate limiting requests. Wait 15-30 minutes and try again.",
+        )
+    if hata_tipi == "SESSION_SURESI_DOLDU":
+        return ui.t(
+            "Session süresi doldu. Kullanıcı adı ve şifreyle yeniden giriş yapın.",
+            "The session expired. Log in again with your username and password.",
+        )
+    if hata_tipi == "CHALLENGE":
+        return ui.t(
+            "Doğrulama kodu gerekli. 2FA / doğrulama kodunu girip tekrar deneyin.",
+            "A verification code is required. Enter the 2FA / verification code and try again.",
+        )
+    if hata_tipi == "SESSION_YOK":
+        return hata or ui.t(
+            "Bağlı session yok. Instagram girişi yapın.",
+            "No connected session. Log in to Instagram.",
+        )
+    return hata or ui.t("Bilinmeyen Instagram hatası.", "Unknown Instagram error.")
+
 
 st.subheader(ui.t("Instagram girişi", "Instagram Login"))
 with st.form("ig_giris_formu", clear_on_submit=False):
@@ -30,19 +59,57 @@ if giris_butonu:
         st.success("Instagram girişi başarılı. Session kaydedildi.")
     else:
         durum = ig_client.oturum_durumu()
-        st.error(f"Giriş yapılamadı. {durum.get('hata') or 'Kullanıcı adı, şifre ve 2FA kodunu kontrol edin.'}")
+        st.error(
+            ui.t("Giriş yapılamadı. ", "Login failed. ")
+            + _hata_mesaji(str(durum.get("hata_tipi") or ""), str(durum.get("hata") or ""))
+        )
 
-st.subheader("Session durumu")
+st.subheader(ui.t("Session durumu", "Session status"))
 durum = ig_client.oturum_durumu()
+hata_tipi = str(durum.get("hata_tipi") or "")
+hata_metni = _hata_mesaji(hata_tipi, str(durum.get("hata") or ""))
 if durum.get("bagli"):
-    st.success(f"Bağlı. Kullanıcı: {durum.get('username') or 'bilinmiyor'}")
+    st.success(
+        ui.t(
+            f"Bağlı. Kullanıcı: {durum.get('username') or 'bilinmiyor'}",
+            f"Connected. User: {durum.get('username') or 'unknown'}",
+        )
+    )
+elif hata_tipi in {"RATE_LIMIT", "CHALLENGE"}:
+    st.warning(hata_metni)
+    if durum.get("hata") and durum["hata"] != hata_metni:
+        st.caption(durum["hata"])
+elif hata_tipi == "SESSION_YOK":
+    st.info(hata_metni)
 else:
-    st.error("Bağlı session yok.")
-    if durum.get("hata"):
+    st.error(hata_metni)
+    if durum.get("hata") and durum["hata"] != hata_metni:
         st.caption(durum["hata"])
 
 st.caption(f"Session dosyası: `{durum.get('session_dosyasi', 'sessions/session.json')}`")
 st.caption(f"Son kontrol (lokal): `{db.lokal_zaman(durum.get('son_kontrol', ''))}`")
+
+throttle_durum = ig_throttle.durum()
+if throttle_durum.get("durduruldu"):
+    st.warning(
+        ui.t(
+            "Instagram devre kesicisi açık. Yeni istekler durduruldu. "
+            f"Neden: `{throttle_durum.get('neden') or 'bilinmiyor'}`",
+            "The Instagram circuit breaker is open. New requests are stopped. "
+            f"Reason: `{throttle_durum.get('neden') or 'unknown'}`",
+        )
+    )
+    if st.button(ui.t("Devre kesiciyi sıfırla", "Reset circuit breaker")):
+        ig_throttle.sifirla()
+        st.success(
+            ui.t(
+                "Devre kesici manuel olarak sıfırlandı. İstekler yeniden denenecek.",
+                "Circuit breaker reset manually. Requests will be retried.",
+            )
+        )
+        st.rerun()
+else:
+    st.caption(ui.t("Instagram devre kesicisi: kapalı (istekler açık).", "Instagram circuit breaker: closed (requests allowed)."))
 
 if st.button("Session'ı sil"):
     ig_client.session_sil()
