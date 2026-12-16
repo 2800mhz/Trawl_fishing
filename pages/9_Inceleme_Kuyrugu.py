@@ -29,7 +29,7 @@ c3.metric(ui.t("Ground Truth (Etiketli)", "Ground Truth (Labeled)"), len(ground_
 c4.metric(ui.t("Pass 3 Uzman Onay", "Pass 3 Expert Approved"), ozet["pass3"])
 
 st.caption(
-    "Güveni düşük (<0.60), belirsiz veya sinyaller arası çelişkisi (>0.30) bulunan profiller burada listelenir. "
+    "Güveni düşük (<0.60), belirsiz veya sinyaller arası çelişkisi (>=0.30) bulunan profiller burada listelenir. "
     "Elle verilen etiketler Ground Truth olarak veritabanına kaydedilir."
 )
 

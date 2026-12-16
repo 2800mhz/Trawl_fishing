@@ -538,7 +538,7 @@ def test_gercek_kisi_cinsiyet_esikleri_ve_pass3_kosullari(izole_profiller, monke
         ),
     )
 
-    # Gerçek kişi ve yüksek cinsiyet güveni -> Pass 1'de durur.
+    # Gerçek kişi ve yüksek cinsiyet güveni, çelişki eşik altında -> Pass 1'de durur.
     r1.clear()
     r1.update(
         {
@@ -547,12 +547,29 @@ def test_gercek_kisi_cinsiyet_esikleri_ve_pass3_kosullari(izole_profiller, monke
             "hesap_tipi": "gercek_kisi",
             "hesap_tipi_guven": 0.2,
             "guven": 0.85,
-            "celiski_skoru": 0.30,
+            "celiski_skoru": 0.29,
         }
     )
     sonuc = classifier_v2.toplu_siniflandir_v2(["x"], mod="derin")
     assert sonuc[0]["pass"] == 1
     assert cagrilar == {"pass2": 0, "pass3": 0}
+
+    # Çelişki tam eşikte (>= 0.30) -> Pass 1 kısayolu çalışmaz.
+    r1.update({"celiski_skoru": 0.30})
+    r2.clear()
+    r2.update(
+        {
+            "username": "x",
+            "pass": 2,
+            "hesap_tipi": "gercek_kisi",
+            "hesap_tipi_guven": 0.9,
+            "guven": 0.80,
+            "celiski_skoru": 0.0,
+        }
+    )
+    sonuc = classifier_v2.toplu_siniflandir_v2(["x"], mod="derin")
+    assert sonuc[0]["pass"] == 2
+    assert cagrilar == {"pass2": 1, "pass3": 0}
 
     # Gerçek kişi, düşük cinsiyet güveni, çelişkisiz -> Pass 2 sonrası Pass 3 tetiklenir.
     r1.update({"guven": 0.40, "celiski_skoru": 0.0})
@@ -569,13 +586,13 @@ def test_gercek_kisi_cinsiyet_esikleri_ve_pass3_kosullari(izole_profiller, monke
     )
     sonuc = classifier_v2.toplu_siniflandir_v2(["x"], mod="derin")
     assert sonuc[0]["pass"] == 3
-    assert cagrilar == {"pass2": 1, "pass3": 1}
+    assert cagrilar == {"pass2": 2, "pass3": 1}
 
     # Gerçek kişi, Pass 2 güveni 0.70 ve çelişki yok -> Pass 3 yok.
     r2.update({"guven": 0.70, "celiski_skoru": 0.0})
     sonuc = classifier_v2.toplu_siniflandir_v2(["x"], mod="derin")
     assert sonuc[0]["pass"] == 2
-    assert cagrilar == {"pass2": 2, "pass3": 1}
+    assert cagrilar == {"pass2": 3, "pass3": 1}
 
     # Gerçek kişi olmayan tipte düşük cinsiyet güveni Pass 3'ü tetiklemez.
     r1.update({"hesap_tipi": "isletme_marka", "hesap_tipi_guven": 0.5, "guven": 0.0})
@@ -589,13 +606,13 @@ def test_gercek_kisi_cinsiyet_esikleri_ve_pass3_kosullari(izole_profiller, monke
     )
     sonuc = classifier_v2.toplu_siniflandir_v2(["x"], mod="derin")
     assert sonuc[0]["pass"] == 2
-    assert cagrilar == {"pass2": 3, "pass3": 1}
+    assert cagrilar == {"pass2": 4, "pass3": 1}
 
     # Gerçek kişi olmayan tipte çelişki > 0.30 ise Pass 3 tetiklenir.
     r2.update({"celiski_skoru": 0.31})
     sonuc = classifier_v2.toplu_siniflandir_v2(["x"], mod="derin")
     assert sonuc[0]["pass"] == 3
-    assert cagrilar == {"pass2": 4, "pass3": 2}
+    assert cagrilar == {"pass2": 5, "pass3": 2}
 
 
 def test_pass1_sifir_guven_fallbacke_dusmez(izole_profiller, monkeypatch):

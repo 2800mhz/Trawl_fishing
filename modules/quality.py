@@ -6,6 +6,7 @@ import re
 import unicodedata
 from typing import Any
 
+import config
 import db
 from modules import bio_parser
 
@@ -213,29 +214,45 @@ def bot_skoru_hesapla(
     }
 
 
+def _sinyal_guveni(sinyal: dict[str, Any] | None) -> float:
+    try:
+        return max(0.0, min(1.0, float((sinyal or {}).get("guven") or 0.0)))
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def celiski_matrisi_hesapla(sinyaller: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """Sinyaller arası çapraz çelişki ağırlıklarını hesaplar (>0.3 -> belirsiz)."""
+    """Sinyaller arası çapraz çelişki ağırlıklarını hesaplar (>=0.30 -> belirsiz)."""
 
     ciftler = [
         ("isim", "pp", 0.40, "İsim vs PP"),
         ("pp", "postlar", 0.30, "PP vs Post görselleri"),
-        ("bio", "isim", 0.20, "Bio vs İsim"),
-        ("network", "pp", 0.15, "Network vs PP"),
     ]
     toplam = 0.0
     notlar: list[str] = []
 
     for a, b, agirlik, etiket in ciftler:
-        va = (sinyaller.get(a) or {}).get("cinsiyet") or "belirsiz"
-        vb = (sinyaller.get(b) or {}).get("cinsiyet") or "belirsiz"
-        if va in ("kadin", "erkek") and vb in ("kadin", "erkek") and va != vb:
-            toplam += agirlik
-            notlar.append(f"{etiket}: {va} ≠ {vb} (+{agirlik:.2f})")
+        sinyal_a = sinyaller.get(a) or {}
+        sinyal_b = sinyaller.get(b) or {}
+        va = sinyal_a.get("cinsiyet") or "belirsiz"
+        vb = sinyal_b.get("cinsiyet") or "belirsiz"
+        if not (va in ("kadin", "erkek") and vb in ("kadin", "erkek") and va != vb):
+            continue
+        guven_a = _sinyal_guveni(sinyal_a)
+        guven_b = _sinyal_guveni(sinyal_b)
+        if guven_a < config.CELISKI_MIN_GUVEN or guven_b < config.CELISKI_MIN_GUVEN:
+            continue
+        etkin_agirlik = agirlik
+        if sinyal_a.get("bagimsiz") is False or sinyal_b.get("bagimsiz") is False:
+            etkin_agirlik *= 0.5
+        katki = etkin_agirlik * min(guven_a, guven_b)
+        toplam += katki
+        notlar.append(f"{etiket}: {va} ≠ {vb} (+{katki:.2f})")
 
     toplam = round(min(1.0, toplam), 3)
     return {
         "celiski_skoru": toplam,
-        "celiski_var": toplam > 0.30,
+        "celiski_var": toplam >= config.CELISKI_ESIK,
         "celiski_notu": " | ".join(notlar),
     }
 
@@ -245,7 +262,11 @@ def sinyal_saglik_ozeti() -> dict[str, Any]:
 
     kullanicilar = db.kullanici_listele()
     siniflandirilan = [k for k in kullanicilar if k.get("vlm_ts") or k.get("pass1_ts")]
-    celiskili = [k for k in siniflandirilan if float(k.get("celiski_skoru") or 0) > 0.30]
+    celiskili = [
+        k
+        for k in siniflandirilan
+        if round(float(k.get("celiski_skoru") or 0), 3) >= config.CELISKI_ESIK
+    ]
     bos_profiller = [k for k in siniflandirilan if k.get("hesap_tipi") == "bos_profil"]
     botlar = [
         k

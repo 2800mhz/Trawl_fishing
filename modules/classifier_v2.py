@@ -8,7 +8,13 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 import db
-from config import FAL_MODEL_KALITE, FAL_PARALEL_WORKER, GUNLUK_TOKEN_LIMIT, PASS3_GIRDI_LIMIT
+from config import (
+    CELISKI_ESIK,
+    FAL_MODEL_KALITE,
+    FAL_PARALEL_WORKER,
+    GUNLUK_TOKEN_LIMIT,
+    PASS3_GIRDI_LIMIT,
+)
 from modules import bio_intel, bio_parser, ig_throttle, interpreter, location_engine, profil, quality, vlm_analyzer
 
 PASS2_SYSTEM_PROMPT = """Sen bir OSINT analistisin. Sana profil fotoğrafı + bio + kullanıcının son paylaşım görselleri ve caption'ları verilecek. ÇOK KATMANLI analiz yap.
@@ -92,6 +98,8 @@ def butce_tahmini(kullanici_sayisi: int, mod: str = "dengeli") -> dict[str, Any]
 def _sinyaller_topla(kullanici: dict[str, Any], post_cinsiyet: str = "belirsiz", post_guven: float = 0.0) -> dict[str, dict[str, Any]]:
     isim_sig = bio_parser.isim_sinyali(kullanici.get("full_name"), kullanici.get("username"))
     pp_cinsiyet = kullanici.get("vlm_cinsiyet") or "belirsiz"
+    if pp_cinsiyet == "belirsiz" and kullanici.get("vlm_cinsiyet_ham") in ("kadin", "erkek"):
+        pp_cinsiyet = kullanici["vlm_cinsiyet_ham"]
     pp_guven = float(kullanici.get("vlm_cinsiyet_guven") or 0.0)
 
     # Network cinsiyet oranı (lokal DB'de sınıflandırılmış takiplerden)
@@ -111,11 +119,19 @@ def _sinyaller_topla(kullanici: dict[str, Any], post_cinsiyet: str = "belirsiz",
             net_cins, net_guven = "erkek", 0.60
 
     return {
-        "isim": {"cinsiyet": isim_sig["isim_cinsiyet"], "guven": 0.90 if isim_sig["isim_cinsiyet"] != "belirsiz" else 0.0},
-        "pp": {"cinsiyet": pp_cinsiyet, "guven": pp_guven},
-        "bio": {"cinsiyet": "belirsiz", "guven": 0.50 if (kullanici.get("bio") or "").strip() else 0.0},
-        "postlar": {"cinsiyet": post_cinsiyet, "guven": post_guven},
-        "network": {"cinsiyet": net_cins, "guven": net_guven},
+        "isim": {
+            "cinsiyet": isim_sig["isim_cinsiyet"],
+            "guven": float(isim_sig.get("isim_guven") or 0.0),
+            "bagimsiz": True,
+        },
+        "pp": {"cinsiyet": pp_cinsiyet, "guven": pp_guven, "bagimsiz": False},
+        "bio": {
+            "cinsiyet": "belirsiz",
+            "guven": 0.50 if (kullanici.get("bio") or "").strip() else 0.0,
+            "bagimsiz": True,
+        },
+        "postlar": {"cinsiyet": post_cinsiyet, "guven": post_guven, "bagimsiz": True},
+        "network": {"cinsiyet": net_cins, "guven": net_guven, "bagimsiz": True},
     }
 
 
@@ -215,6 +231,12 @@ def pass1_analiz(client: Any | None, username: str, model: str | None = None) ->
         "on_eleme": 0,
     }
     if celiski["celiski_var"]:
+        ham_cinsiyet = guncel_k.get("vlm_cinsiyet")
+        if ham_cinsiyet in (None, "", "belirsiz"):
+            ham_cinsiyet = sonuc.get("cinsiyet")
+        if ham_cinsiyet in (None, "", "belirsiz"):
+            ham_cinsiyet = guncel_k.get("vlm_cinsiyet_ham") or "belirsiz"
+        guncelleme["vlm_cinsiyet_ham"] = ham_cinsiyet
         guncelleme["vlm_cinsiyet"] = "belirsiz"
         guncelleme["vlm_cinsiyet_guven"] = round(min(float(guncel_k.get("vlm_cinsiyet_guven") or 0), 0.45), 3)
     db.kullanici_upsert(guncelleme)
@@ -332,7 +354,16 @@ def pass2_analiz(client: Any | None, username: str, model: str | None = None) ->
         meta_cekildi=quality.profil_meta_cekildi(kullanici),
     )
 
-    final_cins = str(veri.get("cinsiyet") or "belirsiz")
+    pass2_cins = str(veri.get("cinsiyet") or "belirsiz")
+    if pass2_cins in ("kadin", "erkek"):
+        ham_cinsiyet = pass2_cins
+    else:
+        ham_cinsiyet = str(
+            kullanici.get("vlm_cinsiyet_ham")
+            or kullanici.get("vlm_cinsiyet")
+            or "belirsiz"
+        )
+    final_cins = pass2_cins
     final_guv = float(veri.get("cinsiyet_guven") or 0.0)
     if celiski["celiski_var"]:
         final_cins = "belirsiz"
@@ -340,28 +371,28 @@ def pass2_analiz(client: Any | None, username: str, model: str | None = None) ->
     hesap_tipi = str(veri.get("hesap_tipi") or kullanici.get("hesap_tipi") or "belirsiz")
     hesap_tipi_guven = _guven_float(veri.get("hesap_tipi_guven"))
     prompt_hash = vlm_analyzer.prompt_hash_hesapla(PASS2_SYSTEM_PROMPT, persona["prompt"])
-
-    db.kullanici_upsert(
-        {
-            "username": temiz_user,
-            "hesap_tipi": hesap_tipi,
-            "hesap_tipi_guven": hesap_tipi_guven,
-            "vlm_cinsiyet": final_cins,
-            "vlm_cinsiyet_guven": round(final_guv, 3),
-            "vlm_yas_araligi": veri.get("yas_araligi") or kullanici.get("vlm_yas_araligi") or "belirsiz",
-            "vlm_yas_guven": round(float(veri.get("yas_guven") or 0.0), 3),
-            "vlm_kisisel_not": veri.get("kisisel_not") or kullanici.get("vlm_kisisel_not") or "",
-            "post_gorsel_vlm": json.dumps(veri, ensure_ascii=False),
-            "sinyal_json": json.dumps(sinyaller, ensure_ascii=False),
-            "celiski_skoru": celiski["celiski_skoru"],
-            "celiski_notu": celiski["celiski_notu"] or str(veri.get("celiski_notu") or ""),
-            "bot_skoru": bot_bilgi["bot_skoru"],
-            "bot_alt_sinyaller": json.dumps(bot_bilgi, ensure_ascii=False),
-            "prompt_hash": prompt_hash,
-            "model": secili_model,
-            "pass2_ts": db.utc_simdi(),
-        }
-    )
+    guncelleme = {
+        "username": temiz_user,
+        "hesap_tipi": hesap_tipi,
+        "hesap_tipi_guven": hesap_tipi_guven,
+        "vlm_cinsiyet": final_cins,
+        "vlm_cinsiyet_guven": round(final_guv, 3),
+        "vlm_yas_araligi": veri.get("yas_araligi") or kullanici.get("vlm_yas_araligi") or "belirsiz",
+        "vlm_yas_guven": round(float(veri.get("yas_guven") or 0.0), 3),
+        "vlm_kisisel_not": veri.get("kisisel_not") or kullanici.get("vlm_kisisel_not") or "",
+        "post_gorsel_vlm": json.dumps(veri, ensure_ascii=False),
+        "sinyal_json": json.dumps(sinyaller, ensure_ascii=False),
+        "celiski_skoru": celiski["celiski_skoru"],
+        "celiski_notu": celiski["celiski_notu"] or str(veri.get("celiski_notu") or ""),
+        "bot_skoru": bot_bilgi["bot_skoru"],
+        "bot_alt_sinyaller": json.dumps(bot_bilgi, ensure_ascii=False),
+        "prompt_hash": prompt_hash,
+        "model": secili_model,
+        "pass2_ts": db.utc_simdi(),
+    }
+    if celiski["celiski_var"]:
+        guncelleme["vlm_cinsiyet_ham"] = ham_cinsiyet
+    db.kullanici_upsert(guncelleme)
     location_engine.analiz_et(temiz_user, kaydet=True)
     interpreter.anlati_uret(temiz_user, kaydet=True)
     return {
@@ -582,13 +613,27 @@ def pass3_uzman_analiz(client: Any | None, username: str, model: str | None = No
     hesap_tipi = str(veri.get("hesap_tipi") or kullanici.get("hesap_tipi") or "belirsiz")
     hesap_tipi_guven = _guven_float(veri.get("hesap_tipi_guven"))
     prompt_hash = vlm_analyzer.prompt_hash_hesapla(PASS3_SYSTEM_PROMPT)
+    ham_guven = _guven_float(veri.get("cinsiyet_guven"))
+    celiski_ham = veri.get("celiski_skoru")
+    if celiski_ham is None:
+        celiski_ham = kullanici.get("celiski_skoru")
+    if celiski_ham is None:
+        try:
+            sinyaller = json.loads(kullanici.get("sinyal_json") or "{}")
+        except (json.JSONDecodeError, TypeError):
+            sinyaller = {}
+        if isinstance(sinyaller, dict) and sinyaller:
+            celiski_ham = quality.celiski_matrisi_hesapla(sinyaller).get("celiski_skoru")
+    final_guven = ham_guven
+    if round(_guven_float(celiski_ham), 3) >= CELISKI_ESIK:
+        final_guven = round(min(ham_guven, 0.45), 3)
     db.kullanici_upsert(
         {
             "username": temiz_user,
             "hesap_tipi": hesap_tipi,
             "hesap_tipi_guven": hesap_tipi_guven,
             "vlm_cinsiyet": veri.get("cinsiyet") or "belirsiz",
-            "vlm_cinsiyet_guven": round(float(veri.get("cinsiyet_guven") or 0.0), 3),
+            "vlm_cinsiyet_guven": final_guven,
             "vlm_yas_araligi": veri.get("yas_araligi") or kullanici.get("vlm_yas_araligi") or "belirsiz",
             "vlm_yas_guven": round(float(veri.get("yas_guven") or 0.0), 3),
             "siniflandirma_gerekcesi": veri.get("gerekce") or "",
@@ -608,6 +653,7 @@ def pass3_uzman_analiz(client: Any | None, username: str, model: str | None = No
         "uzman_onay": 1,
         "hesap_tipi": hesap_tipi,
         "hesap_tipi_guven": hesap_tipi_guven,
+        "cinsiyet_guven": final_guven,
         "prompt_hash": prompt_hash,
         "model": secili_model,
     }
@@ -647,7 +693,7 @@ def toplu_siniflandir_v2(
             return r1
         if hesap_tipi in ("isletme_marka", "tema_sayfasi", "bot_supheli") and hesap_tipi_guven >= 0.80:
             return r1
-        if hesap_tipi == "gercek_kisi" and cinsiyet_guven >= 0.85 and celiski <= 0.30:
+        if hesap_tipi == "gercek_kisi" and cinsiyet_guven >= 0.85 and celiski < CELISKI_ESIK:
             return r1
 
         r2 = pass2_analiz(client, uname, model=model)
@@ -657,7 +703,7 @@ def toplu_siniflandir_v2(
         r2_celiski = _guven_float(r2.get("celiski_skoru"))
         r2_guven = _guven_float(r2.get("guven"))
         r2_tipi = str(r2.get("hesap_tipi") or hesap_tipi or "belirsiz")
-        if r2_celiski > 0.30 or (r2_tipi == "gercek_kisi" and r2_guven < 0.70):
+        if r2_celiski >= CELISKI_ESIK or (r2_tipi == "gercek_kisi" and r2_guven < 0.70):
             return pass3_uzman_analiz(client, uname)
         return r2
 

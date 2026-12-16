@@ -10,7 +10,13 @@ import pandas as pd
 import streamlit as st
 
 import db
-from config import GUNLUK_TOKEN_LIMIT, KADIN_ESIK, KVKK_UYARISI, TAKIP_LISTE_GUVEN_ESIK
+from config import (
+    CELISKI_ESIK,
+    GUNLUK_TOKEN_LIMIT,
+    KADIN_ESIK,
+    KVKK_UYARISI,
+    TAKIP_LISTE_GUVEN_ESIK,
+)
 from modules import classifier_v2, quality, ui, vlm_analyzer
 
 ui.tema_uygula()
@@ -181,7 +187,7 @@ hesap_secim = filtre_col1.multiselect(
 cinsiyet_secim = filtre_col2.multiselect("Cinsiyet", ["kadin", "erkek", "belirsiz"], default=[])
 guven_esik = filtre_col3.slider("Min. Güven", 0.0, 1.0, 0.0, 0.05)
 gizli_toggle = filtre_col4.toggle("Gizli hesapları göster", value=True)
-sadece_celiskili = filtre_col5.toggle("Sadece çelişkili (>0.30)", value=False)
+sadece_celiskili = filtre_col5.toggle("Sadece çelişkili (>=0.30)", value=False)
 
 filtreli = []
 for k in siniflandirilanlar:
@@ -193,7 +199,7 @@ for k in siniflandirilanlar:
         continue
     if not gizli_toggle and k.get("is_private"):
         continue
-    if sadece_celiskili and float(k.get("celiski_skoru") or 0) <= 0.30:
+    if sadece_celiskili and round(float(k.get("celiski_skoru") or 0), 3) < CELISKI_ESIK:
         continue
     filtreli.append(k)
 

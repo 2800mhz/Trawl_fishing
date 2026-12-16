@@ -33,6 +33,7 @@ KULLANICI_KOLONLARI = {
     "hesap_yasi_tahmini",
     "vlm_cinsiyet",
     "vlm_cinsiyet_guven",
+    "vlm_cinsiyet_ham",
     "vlm_yas_araligi",
     "vlm_yas_guven",
     "vlm_ilgi_alanlari",
@@ -159,6 +160,7 @@ CREATE TABLE IF NOT EXISTS kullanicilar(
 
     vlm_cinsiyet TEXT,
     vlm_cinsiyet_guven REAL,
+    vlm_cinsiyet_ham TEXT,
     vlm_yas_araligi TEXT,
     vlm_yas_guven REAL,
     vlm_ilgi_alanlari TEXT,
@@ -372,6 +374,7 @@ def _islem():
 
 YENI_KULLANICI_KOLONLARI: dict[str, str] = {
     "ig_pk": "TEXT",
+    "vlm_cinsiyet_ham": "TEXT",
     "hesap_tipi": "TEXT",
     "hesap_tipi_guven": "REAL",
     "gerceklik_skoru": "REAL",
@@ -1834,7 +1837,7 @@ def inceleme_kuyrugu_listele() -> list[dict[str, Any]]:
                 SELECT * FROM kullanicilar
                 WHERE (manuel_ts IS NULL OR manuel_ts = '')
                   AND (
-                    COALESCE(celiski_skoru, 0) > 0.30
+                    ROUND(COALESCE(celiski_skoru, 0), 3) >= 0.30
                     OR vlm_cinsiyet = 'belirsiz'
                     OR hesap_tipi = 'belirsiz'
                     OR (vlm_ts IS NOT NULL AND COALESCE(vlm_cinsiyet_guven, 0) < 0.60)

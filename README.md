@@ -29,7 +29,7 @@ Designed for community managers, researchers, agencies, and product builders, it
   - **Pass 1:** Fast pre-classification on profile picture + bio + display name.
   - **Pass 2:** Multi-modal review including up to 3 post images and captions for uncertain/mid-confidence profiles.
   - **Pass 3:** Expert Detective pass synthesizing all signals for conflicted cases (`uzman_onay=1`).
-- **Cross-Modal Conflict Matrix:** Detects mismatches across name, PP, posts, bio, and network (`celiski_skoru > 0.30` → automatically flagged `belirsiz`).
+- **Cross-Modal Conflict Matrix:** Detects confidence-weighted mismatches across name, PP, and posts (`celiski_skoru >= 0.30` → automatically flagged `belirsiz`); signals below `CELISKI_MIN_GUVEN` (`0.55`) or non-independent signals (weight halved) are discounted, while bio/network remain informational.
 - **Quality Modes & Budget Estimator:** Choose `Fast`, `Balanced`, or `Deep` mode with upfront daily token-budget estimation.
 - **Schema hardening:** Free-form model age ranges are normalized into the configured buckets and common gender synonyms are mapped before validation, so a single formatting drift no longer discards an otherwise valid analysis.
 

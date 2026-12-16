@@ -59,6 +59,8 @@ GUNLUK_POST_LIMIT = 100
 KADIN_ESIK = 0.60
 ERKEK_ESIK = 0.60
 TAKIP_LISTE_GUVEN_ESIK = 0.75
+CELISKI_MIN_GUVEN = 0.55  # altındaki güvenle sinyal çifti çelişkiye katılmaz
+CELISKI_ESIK = 0.30  # celiski_skoru bu eşiğe ulaşırsa çelişkili sayılır
 
 # VLM çıktı güvenliği: kullanıcı promptlarından bağımsız kod düzeyi kurallar.
 YASAKLI_CIKARIM_PROMPT = (

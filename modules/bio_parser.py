@@ -374,6 +374,12 @@ ALINTI_YAZAR_DESENI = re.compile(r"^(.{10,180})\s+[—–~-]\s+([A-ZÇĞİÖŞÜ
 BURC_DESENI = re.compile(r"\b(koç|boğa|ikizler|yengeç|aslan|başak|terazi|akrep|yay|oğlak|kova|balık|aries|taurus|gemini|cancer|leo|virgo|libra|scorpio|sagittarius|capricorn|aquarius|pisces|♈|♉|♊|♋|♌|♍|♎|♏|♐|♑|♒|♓)\b", re.IGNORECASE)
 
 # Cinsiyet & İnsan Adı Sinyalleri (kalibrasyon için)
+UNISEX_ISIMLER = {
+    "deniz", "ata", "cem", "ege", "yağmur", "yagmur", "derya", "gül", "gul",
+    "can", "umut", "özgür", "ozgur", "barış", "baris", "mutlu", "bilge", "evren",
+    "toprak", "doğa", "doga", "mavi", "ışık", "isik",
+}
+
 KADIN_ISIMLERI = {
     "zeynep", "elif", "defne", "azra", "eylül", "eylul", "merve", "büşra", "busra", "esra", "ayşe", "ayse",
     "fatma", "hatice", "emine", "selin", "melis", "melisa", "ece", "damla", "ceren", "irem", "buse", "yağmur",
@@ -440,32 +446,43 @@ def isim_sinyali(full_name: str | None, username: str | None = None) -> dict[str
         anahtar in kadi for anahtar in SAYFA_MARKA_KELIMELERI
     )
 
-    kadin_eslesme = [k for k in kelimeler if k in KADIN_ISIMLERI]
-    erkek_eslesme = [k for k in kelimeler if k in ERKEK_ISIMLERI]
+    unisex_eslesme = [k for k in kelimeler if k in UNISEX_ISIMLER]
+    kadin_eslesme = [k for k in kelimeler if k in KADIN_ISIMLERI and k not in UNISEX_ISIMLER]
+    erkek_eslesme = [k for k in kelimeler if k in ERKEK_ISIMLERI and k not in UNISEX_ISIMLER]
 
     # Username içinde ilk isim yakalama (ör. zeynep_k, ahmet.yilmaz)
-    if not kadin_eslesme and not erkek_eslesme and kadi:
+    if not kadin_eslesme and not erkek_eslesme and not unisex_eslesme and kadi:
         kadi_parcalari = [p for p in re.split(r"[._0-9]+", kadi) if len(p) >= 3]
         for parca in kadi_parcalari[:2]:
-            if parca in KADIN_ISIMLERI:
+            if parca in UNISEX_ISIMLER:
+                unisex_eslesme.append(parca)
+            elif parca in KADIN_ISIMLERI:
                 kadin_eslesme.append(parca)
             elif parca in ERKEK_ISIMLERI:
                 erkek_eslesme.append(parca)
 
     if kadin_eslesme and not erkek_eslesme:
         isim_cinsiyet = "kadin"
+        isim_guven = 0.80
     elif erkek_eslesme and not kadin_eslesme:
         isim_cinsiyet = "erkek"
+        isim_guven = 0.80
+    elif unisex_eslesme and not kadin_eslesme and not erkek_eslesme:
+        isim_cinsiyet = "belirsiz"
+        isim_guven = 0.35
     else:
         isim_cinsiyet = "belirsiz"
+        isim_guven = 0.0
 
-    gercek_isim_olasiligi = "yuksek" if (kadin_eslesme or erkek_eslesme) and not sayfa_ipucu else (
+    eslesen_isimler = list(dict.fromkeys([*kadin_eslesme, *erkek_eslesme, *unisex_eslesme]))
+    gercek_isim_olasiligi = "yuksek" if eslesen_isimler and not sayfa_ipucu else (
         "dusuk" if sayfa_ipucu else "orta" if len(kelimeler) in (1, 2, 3) else "dusuk"
     )
 
     return {
         "isim_cinsiyet": isim_cinsiyet,
-        "eslesen_isimler": kadin_eslesme or erkek_eslesme,
+        "isim_guven": isim_guven,
+        "eslesen_isimler": eslesen_isimler,
         "sayfa_marka_ipucu": sayfa_ipucu,
         "gercek_isim_olasiligi": gercek_isim_olasiligi,
     }
