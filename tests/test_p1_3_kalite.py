@@ -192,6 +192,7 @@ def _gt_satiri(
     guven: float = 0.9,
     tip_guven: float = 0.8,
     bot_etiket: str | None = None,
+    prompt_hash: str | None = None,
 ) -> dict[str, Any]:
     bot_veri = {"bot_etiket": bot_etiket if bot_etiket is not None else tahmin_tip}
     return {
@@ -203,6 +204,7 @@ def _gt_satiri(
         "bot_alt_sinyaller": json.dumps(bot_veri),
         "manuel_hesap_tipi": gt_tip,
         "manuel_etiket": gt_cinsiyet,
+        "prompt_hash": prompt_hash,
     }
 
 
@@ -264,6 +266,123 @@ def test_kalite_metrikleri_bot_karisiklik_ve_dogruluk():
     assert sonuc["cinsiyet"]["dogruluk"] == pytest.approx(0.8)
     assert sonuc["hesap_tipi"]["toplam"] == 5
     assert sonuc["hesap_tipi"]["dogruluk"] == pytest.approx(0.6)
+
+
+def test_kalite_metrikleri_prompt_hash_gruplarina_ayrilir():
+    satirlar = [
+        _gt_satiri(
+            "a1",
+            tahmin_tip="gercek_kisi",
+            gt_tip="gercek_kisi",
+            tahmin_cinsiyet="kadin",
+            gt_cinsiyet="kadin",
+            prompt_hash="hash_A",
+        ),
+        _gt_satiri(
+            "a2",
+            tahmin_tip="gercek_kisi",
+            gt_tip="gercek_kisi",
+            tahmin_cinsiyet="kadin",
+            gt_cinsiyet="kadin",
+            prompt_hash="hash_A",
+        ),
+        _gt_satiri(
+            "b1",
+            tahmin_tip="bot_supheli",
+            gt_tip="gercek_kisi",
+            tahmin_cinsiyet="erkek",
+            gt_cinsiyet="kadin",
+            prompt_hash="hash_B",
+        ),
+        _gt_satiri(
+            "b2",
+            tahmin_tip="gercek_kisi",
+            gt_tip="bot_supheli",
+            tahmin_cinsiyet="erkek",
+            gt_cinsiyet="erkek",
+            prompt_hash="hash_B",
+        ),
+        _gt_satiri(
+            "eski",
+            tahmin_tip="gercek_kisi",
+            gt_tip="gercek_kisi",
+            tahmin_cinsiyet="kadin",
+            gt_cinsiyet="kadin",
+            prompt_hash=None,
+        ),
+    ]
+
+    sonuc = kalite_metrikleri.hesapla(satirlar)
+    assert sonuc["toplam_gt"] == 5
+    assert set(sonuc["prompt_gruplari"]) == {
+        "hash_A",
+        "hash_B",
+        kalite_metrikleri.PROMPT_HASH_YOK,
+    }
+    # Birden fazla prompt grubu varken üst düzeyde birleşik metrik üretilmez.
+    assert "bot_on_eleme" not in sonuc
+    assert "cinsiyet" not in sonuc
+
+    grup_a = sonuc["prompt_gruplari"]["hash_A"]
+    assert grup_a["prompt_hash"] == "hash_A"
+    assert grup_a["toplam_gt"] == 2
+    assert grup_a["cinsiyet"]["dogruluk"] == 1.0
+    assert grup_a["bot_on_eleme"]["tn"] == 2
+    assert grup_a["bot_on_eleme"]["tp"] == 0
+
+    grup_b = sonuc["prompt_gruplari"]["hash_B"]
+    assert grup_b["toplam_gt"] == 2
+    assert grup_b["cinsiyet"]["dogruluk"] == 0.5
+    assert grup_b["bot_on_eleme"]["precision"] == 0.0
+    assert grup_b["bot_on_eleme"]["recall"] == 0.0
+    assert (grup_b["bot_on_eleme"]["fp"], grup_b["bot_on_eleme"]["fn"]) == (1, 1)
+
+    eski = sonuc["prompt_gruplari"][kalite_metrikleri.PROMPT_HASH_YOK]
+    assert eski["prompt_hash"] == ""
+    assert eski["toplam_gt"] == 1
+
+
+def test_kalite_metrikleri_tek_prompt_grubunda_ust_duzey_alanlari_korur():
+    satirlar = [
+        _gt_satiri(
+            "tek",
+            tahmin_tip="gercek_kisi",
+            gt_tip="gercek_kisi",
+            tahmin_cinsiyet="kadin",
+            gt_cinsiyet="kadin",
+            prompt_hash="hash_TEK",
+        )
+    ]
+    sonuc = kalite_metrikleri.hesapla(satirlar)
+    assert list(sonuc["prompt_gruplari"]) == ["hash_TEK"]
+    assert sonuc["bot_on_eleme"]["tn"] == 1
+    assert sonuc["cinsiyet"]["dogruluk"] == 1.0
+
+
+def test_kalite_metrikleri_veritabaninda_prompt_hash_gruplarini_ayirir(izole_profiller):
+    pid = profil.PROFIL1_ID
+    for uname, phash, tahmin, gt in [
+        ("gt_a", "hash_A", "kadin", "kadin"),
+        ("gt_b1", "hash_B", "erkek", "kadin"),
+        ("gt_b2", "hash_B", "kadin", "kadin"),
+    ]:
+        _ekle(
+            pid,
+            uname,
+            hesap_tipi="gercek_kisi",
+            hesap_tipi_guven=0.9,
+            vlm_cinsiyet=tahmin,
+            vlm_cinsiyet_guven=0.9,
+            bot_alt_sinyaller=json.dumps({"bot_etiket": "gercek_kisi"}),
+            prompt_hash=phash,
+        )
+        profil.baglam_ile(pid, db.ground_truth_kaydet, uname, gt, "gercek_kisi", "")
+
+    sonuc = profil.baglam_ile(pid, kalite_metrikleri.hesapla)
+    assert sonuc["toplam_gt"] == 3
+    assert sonuc["prompt_gruplari"]["hash_A"]["cinsiyet"]["dogruluk"] == 1.0
+    assert sonuc["prompt_gruplari"]["hash_B"]["cinsiyet"]["dogruluk"] == 0.5
+    assert "cinsiyet" not in sonuc
 
 
 def test_bot_etiketi_alt_sinyal_yoksa_hesap_tipinden_turetilir():

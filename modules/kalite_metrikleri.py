@@ -7,6 +7,7 @@ from typing import Any
 
 import db
 
+PROMPT_HASH_YOK = "prompt_hash_yok"
 YETERSIZ_ORNEK_ESIGI = 30
 GUVEN_KOVALARI: tuple[tuple[float, float, str], ...] = (
     (0.0, 0.5, "0.00-0.50"),
@@ -128,23 +129,16 @@ def _karmasiklik_matrisi(
     return karmasiklik, {"tp": tp, "fp": fp, "fn": fn, "tn": tn}
 
 
-def hesapla(satirlar: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Ground truth kayıtlarından bot ön eleme, doğruluk ve kalibrasyon metrikleri üretir.
-
-    `satirlar` verilmezse aktif çalışma alanının ground truth kayıtları okunur.
-    Tahminler `hesap_tipi`, `vlm_cinsiyet` ve `bot_alt_sinyaller` alanlarından;
-    gerçek etiketler `manuel_hesap_tipi` ve `manuel_etiket` alanlarından alınır.
-    """
-
-    if satirlar is None:
-        satirlar = db.ground_truth_listele()
-    gt_satirlar = [
+def _gt_satirlari_sec(satirlar: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    return [
         s
         for s in (satirlar or [])
         if str(s.get("manuel_hesap_tipi") or "").strip()
         or str(s.get("manuel_etiket") or "").strip()
     ]
 
+
+def _tek_grup_hesapla(gt_satirlar: list[dict[str, Any]]) -> dict[str, Any]:
     karmasiklik, sayim = _karmasiklik_matrisi(gt_satirlar)
     tp, fp, fn, tn = sayim["tp"], sayim["fp"], sayim["fn"], sayim["tn"]
     precision = tp / (tp + fp) if (tp + fp) else 0.0
@@ -193,3 +187,38 @@ def hesapla(satirlar: list[dict[str, Any]] | None = None) -> dict[str, Any]:
             gt_alani="manuel_hesap_tipi",
         ),
     }
+
+
+def hesapla(satirlar: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Ground truth kayıtlarından bot ön eleme, doğruluk ve kalibrasyon metrikleri üretir.
+
+    `satirlar` verilmezse aktif çalışma alanının ground truth kayıtları okunur.
+    Tahminler `hesap_tipi`, `vlm_cinsiyet` ve `bot_alt_sinyaller` alanlarından;
+    gerçek etiketler `manuel_hesap_tipi` ve `manuel_etiket` alanlarından alınır.
+    Kayıtlar `prompt_hash`e göre ayrı gruplarda hesaplanır; farklı prompt veya
+    persona ile üretilmiş tahminlerin ground truth'u tek metrikte birleştirilmez.
+    """
+
+    if satirlar is None:
+        satirlar = db.ground_truth_listele()
+    gt_satirlar = _gt_satirlari_sec(satirlar)
+
+    gruplar: dict[str, list[dict[str, Any]]] = {}
+    for row in gt_satirlar:
+        anahtar = str(row.get("prompt_hash") or "").strip() or PROMPT_HASH_YOK
+        gruplar.setdefault(anahtar, []).append(row)
+
+    prompt_gruplari: dict[str, dict[str, Any]] = {}
+    for anahtar in sorted(gruplar):
+        metrik = _tek_grup_hesapla(gruplar[anahtar])
+        metrik["prompt_hash"] = "" if anahtar == PROMPT_HASH_YOK else anahtar
+        prompt_gruplari[anahtar] = metrik
+
+    sonuc: dict[str, Any] = {
+        "toplam_gt": len(gt_satirlar),
+        "prompt_gruplari": prompt_gruplari,
+    }
+    if len(prompt_gruplari) == 1:
+        tek_grup = next(iter(prompt_gruplari.values()))
+        sonuc.update({k: v for k, v in tek_grup.items() if k != "prompt_hash"})
+    return sonuc
