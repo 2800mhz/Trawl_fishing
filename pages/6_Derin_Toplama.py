@@ -24,16 +24,20 @@ def _toplanmis(username: str) -> bool:
 
 kabul = db.kullanici_listele({"follow_status": "kabul"})
 model = vlm_analyzer._model_al()
-bugun = db.bugun_token_toplam()
+bugun = db.bugun_token_toplam_global()
+profil_token = db.bugun_token_toplam()
 kalan = max(0, GUNLUK_TOKEN_LIMIT - bugun)
 
 c1, c2, c3 = st.columns(3)
 c1.metric("Kabul edenler", len(kabul))
-c2.metric("Bugün token", bugun)
+c2.metric("Bugün token (tüm alanlar)", bugun)
 c3.metric("Kalan token", kalan)
 
 st.progress(min(1.0, bugun / GUNLUK_TOKEN_LIMIT) if GUNLUK_TOKEN_LIMIT else 0)
-st.caption(f"Model: `{model}`. Derin VLM paralel worker: `{vlm_analyzer.FAL_PARALEL_WORKER}`.")
+st.caption(
+    f"Model: `{model}`. Derin VLM paralel worker: `{vlm_analyzer.FAL_PARALEL_WORKER}`. "
+    f"Bu çalışma alanı: {profil_token:,} token.".replace(",", ".")
+)
 
 if kabul:
     tablo = []
@@ -110,7 +114,7 @@ if st.button("Derin toplama başlat", type="primary", disabled=not kabul):
 st.divider()
 
 # ------------------------------ Derin VLM ------------------------------
-if st.button("Derin VLM analiz başlat", disabled=not kabul or db.bugun_token_toplam() >= GUNLUK_TOKEN_LIMIT):
+if st.button("Derin VLM analiz başlat", disabled=not kabul or db.bugun_token_toplam_global() >= GUNLUK_TOKEN_LIMIT):
     try:
         client = ig_client.session_yukle()
     except Exception:
@@ -125,7 +129,7 @@ if st.button("Derin VLM analiz başlat", disabled=not kabul or db.bugun_token_to
     def ilerleme(tamamlanan: int, tum: int, username: str, hata: str | None = None) -> None:
         if hata:
             hatalar.append(f"{username}: {hata}")
-        anlik_kalan = max(0, GUNLUK_TOKEN_LIMIT - db.bugun_token_toplam())
+        anlik_kalan = max(0, GUNLUK_TOKEN_LIMIT - db.bugun_token_toplam_global())
         log_box.markdown(
             f"**{tamamlanan}/{tum}** tamamlandı. Son: `{username}`. "
             f"Hata: {len(hatalar)}. Kalan token: **{anlik_kalan}**."
@@ -141,7 +145,7 @@ if st.button("Derin VLM analiz başlat", disabled=not kabul or db.bugun_token_to
         st.error(f"Derin VLM hatası: {exc}")
         db.log_yaz("HATA", "vlm_derin", str(exc))
 
-    if db.bugun_token_toplam() >= GUNLUK_TOKEN_LIMIT:
+    if db.bugun_token_toplam_global() >= GUNLUK_TOKEN_LIMIT:
         st.warning("Bütçe doldu. Pipeline durdu.")
     if hatalar:
         st.warning("Bazı profiller atlandı:\n\n" + "\n".join(f"- {h}" for h in hatalar[:50]))

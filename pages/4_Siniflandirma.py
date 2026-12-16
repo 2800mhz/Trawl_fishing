@@ -60,17 +60,21 @@ def _tablo_satirlari(kullanicilar: list[dict[str, Any]]) -> list[dict[str, Any]]
 
 
 kuyruk = db.siniflandirilmamis_likerler()
-bugun = db.bugun_token_toplam()
+bugun = db.bugun_token_toplam_global()
+profil_token = db.bugun_token_toplam()
 kalan_token = max(0, GUNLUK_TOKEN_LIMIT - bugun)
 model = vlm_analyzer._model_al()
 
 c1, c2, c3, c4 = st.columns(4)
 c1.metric(ui.t("Kuyrukta", "In Queue"), len(kuyruk))
-c2.metric(ui.t("Bugün token", "Tokens Today"), bugun)
+c2.metric(ui.t("Bugün token (tüm alanlar)", "Tokens Today (all)"), bugun)
 c3.metric(ui.t("Kalan token", "Remaining Tokens"), kalan_token)
 c4.metric(ui.t("Bugünkü bütçe doluluk", "Daily Budget Usage"), f"%{min(100, int(bugun / GUNLUK_TOKEN_LIMIT * 100)) if GUNLUK_TOKEN_LIMIT else 0}")
 
-st.caption(f"Model: `{model}`. Günlük limit: {GUNLUK_TOKEN_LIMIT:,} input token.".replace(",", "."))
+st.caption(
+    f"Model: `{model}`. Günlük limit: {GUNLUK_TOKEN_LIMIT:,} input token "
+    f"(tüm çalışma alanları ortak). Bu alan: {profil_token:,}.".replace(",", ".")
+)
 if bugun >= GUNLUK_TOKEN_LIMIT:
     st.warning("Bütçe doldu. Sınıflandırma pipeline'ı durur.")
 
@@ -134,7 +138,7 @@ if btn_c2.button("Tek Geçiş (v1) Başlat", disabled=not kuyruk or bugun >= GUN
     def ilerleme(tamamlanan: int, tum: int, username: str, hata: str | None = None) -> None:
         gecen = time.time() - baslangic
         tahmini_sure = (gecen / tamamlanan) * (tum - tamamlanan) if tamamlanan else 0
-        anlik_bugun = db.bugun_token_toplam()
+        anlik_bugun = db.bugun_token_toplam_global()
         anlik_kalan = max(0, GUNLUK_TOKEN_LIMIT - anlik_bugun)
         if hata:
             hatalar.append(f"{username}: {hata}")
@@ -156,7 +160,7 @@ if btn_c2.button("Tek Geçiş (v1) Başlat", disabled=not kuyruk or bugun >= GUN
         st.error(f"Sınıflandırma hatası: {exc}")
         db.log_yaz("HATA", "vlm", str(exc))
 
-    if db.bugun_token_toplam() >= GUNLUK_TOKEN_LIMIT:
+    if db.bugun_token_toplam_global() >= GUNLUK_TOKEN_LIMIT:
         st.warning("Bütçe doldu. Pipeline durdu.")
     if hatalar:
         hata_kutusu.warning("Bazı profiller atlandı:\n\n" + "\n".join(f"- {h}" for h in hatalar[:50]))

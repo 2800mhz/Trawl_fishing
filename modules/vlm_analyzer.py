@@ -20,7 +20,7 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 import db
-from modules import bio_intel, bio_parser
+from modules import bio_intel, bio_parser, profil
 from config import (
     FAL_KEY_ENV,
     FAL_MODEL_DEFAULT,
@@ -32,9 +32,6 @@ from config import (
     CONFIG_OVERRIDES_PATH,
     DERIN_POST_SAYISI,
     GUNLUK_TOKEN_LIMIT,
-    PP_CACHE,
-    POST_CACHE,
-    PROMPTS_PATH,
 )
 
 # ------------------------------ Varsayılan promptlar ------------------------------
@@ -253,19 +250,67 @@ PERSONA_SABLONLARI: dict[str, dict[str, str]] = {
 }
 
 
-def persona_ayari_al() -> dict[str, str]:
-    """Panelden seçilen hedef persona şablonu ve güven skalası promptunu döner."""
+def _profil_ayar_al() -> dict[str, Any]:
+    """Aktif profilin kişisel ayarlarını (`profil.json`) okur."""
 
-    overrides = _overrides_al()
-    preset = str(overrides.get("persona_preset") or "genel_arastirma")
+    yol = profil.ayar_yolu()
+    if not yol.exists():
+        return {}
+    try:
+        veri = json.loads(yol.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {}
+    return veri if isinstance(veri, dict) else {}
+
+
+def _profil_ayar_yaz(veri: dict[str, Any]) -> None:
+    """Aktif profilin kişisel ayarlarını atomik olarak yazar."""
+
+    yol = profil.ayar_yolu()
+    yol.parent.mkdir(parents=True, exist_ok=True)
+    gecici = yol.with_suffix(yol.suffix + ".tmp")
+    gecici.write_text(json.dumps(veri, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(gecici, yol)
+
+
+def persona_ayari_al() -> dict[str, str]:
+    """Aktif profilin hedef persona şablonu ve güven skalası promptunu döner."""
+
+    ayar = _profil_ayar_al()
+    # Profil 1'in eski global ayarları ilk açılışta `profil.json` içine taşınır.
+    if (
+        not ayar.get("persona_preset")
+        and not ayar.get("guven_skalasi_prompt")
+        and profil.aktif_id() == profil.PROFIL1_ID
+    ):
+        genel = _overrides_al()
+        ayar = {
+            anahtar: genel[anahtar]
+            for anahtar in ("persona_preset", "guven_skalasi_prompt")
+            if anahtar in genel
+        }
+
+    preset = str(ayar.get("persona_preset") or "genel_arastirma")
     if preset not in PERSONA_SABLONLARI and preset != "ozel":
         preset = "genel_arastirma"
     varsayilan_prompt = PERSONA_SABLONLARI.get(preset, PERSONA_SABLONLARI["genel_arastirma"])["prompt"]
-    ozel_prompt = (overrides.get("guven_skalasi_prompt") or "").strip()
+    ozel_prompt = (ayar.get("guven_skalasi_prompt") or "").strip()
     return {
         "preset": preset,
         "prompt": ozel_prompt or varsayilan_prompt,
     }
+
+
+def persona_ayari_kaydet(preset: str, prompt: str) -> dict[str, str]:
+    """Hedef persona ve güven skalası promptunu aktif profile kaydeder."""
+
+    ayar = _profil_ayar_al()
+    ayar["persona_preset"] = preset
+    ayar["guven_skalasi_prompt"] = (prompt or "").strip()
+    _profil_ayar_yaz(ayar)
+    db.vlm_cache_temizle()
+    db.log_yaz("INFO", "vlm", "Persona ve güven skalası promptu kaydedildi; VLM cache sıfırlandı.")
+    return persona_ayari_al()
 
 
 # ------------------------------ Ayarlar, promptlar, anahtar ------------------------------
@@ -357,14 +402,16 @@ def _versiyon_hesapla(temel_system: str, temel_user: str, derin_system: str, der
 
 
 def _prompt_dosyasi_yaz(veri: dict[str, Any]) -> None:
-    PROMPTS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    PROMPTS_PATH.write_text(yaml.safe_dump(veri, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    yol = profil.prompts_yolu()
+    yol.parent.mkdir(parents=True, exist_ok=True)
+    yol.write_text(yaml.safe_dump(veri, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
 
 def prompt_yukle() -> dict[str, Any]:
-    """`prompts.yaml`'dan system+user promptlarını ve versiyon hash'ini okur."""
+    """Aktif profilin `prompts.yaml` dosyasından promptları ve versiyon hash'ini okur."""
 
-    if not PROMPTS_PATH.exists():
+    prompt_yolu = profil.prompts_yolu()
+    if not prompt_yolu.exists():
         return prompt_kaydet(
             VARSAYILAN_PROMPTLAR["temel_system"],
             VARSAYILAN_PROMPTLAR["temel_user"],
@@ -373,7 +420,7 @@ def prompt_yukle() -> dict[str, Any]:
         )
 
     try:
-        veri = yaml.safe_load(PROMPTS_PATH.read_text(encoding="utf-8")) or {}
+        veri = yaml.safe_load(prompt_yolu.read_text(encoding="utf-8")) or {}
     except yaml.YAMLError:
         veri = {}
 
@@ -446,12 +493,13 @@ def _jpg_kaydet(icerik: bytes, hedef: Path, size: tuple[int, int] | None = None)
 
 
 def _pp_indir(pp_url: str, pp_hash: str | None = None) -> tuple[Path, str] | None:
-    """Profil fotoğrafını indirir, `data/pp_cache/{hash}.jpg` altına koyar."""
+    """Profil fotoğrafını indirir, aktif profilin pp_cache dizinine koyar."""
 
     if not pp_url:
         return None
+    pp_klasoru = profil.pp_cache()
     if pp_hash:
-        cached = PP_CACHE / f"{pp_hash}.jpg"
+        cached = pp_klasoru / f"{pp_hash}.jpg"
         if cached.exists():
             return cached, pp_hash
     try:
@@ -459,7 +507,7 @@ def _pp_indir(pp_url: str, pp_hash: str | None = None) -> tuple[Path, str] | Non
         response.raise_for_status()
         icerik = response.content
         hash_degeri = hashlib.sha256(icerik).hexdigest()
-        hedef = PP_CACHE / f"{hash_degeri}.jpg"
+        hedef = pp_klasoru / f"{hash_degeri}.jpg"
         if not hedef.exists():
             if not _jpg_kaydet(icerik, hedef):
                 return None
@@ -470,7 +518,7 @@ def _pp_indir(pp_url: str, pp_hash: str | None = None) -> tuple[Path, str] | Non
 
 
 def _post_indir(image_url: str) -> Path | None:
-    """Post görselini indirir, `data/post_cache/{hash}.jpg` altına koyar."""
+    """Post görselini indirir, aktif profilin post_cache dizinine koyar."""
 
     if not image_url:
         return None
@@ -483,7 +531,7 @@ def _post_indir(image_url: str) -> Path | None:
             db.log_yaz("HATA", "gorsel", f"Post görseli indirilemedi: {exc}")
             return None
         hash_degeri = hashlib.sha256(icerik).hexdigest()
-        hedef = POST_CACHE / f"{hash_degeri}.jpg"
+        hedef = profil.post_cache() / f"{hash_degeri}.jpg"
         if not hedef.exists() and not _jpg_kaydet(icerik, hedef):
             return None
         return hedef
@@ -521,7 +569,7 @@ def _token_tahmin(prompt: str, image_sayisi: int = 0) -> int:
 
 def _butce_kontrol(tahmini_token: int) -> None:
     with _BUDGET_LOCK:
-        bugun = db.bugun_token_toplam()
+        bugun = db.bugun_token_toplam_global()
         if bugun + max(0, tahmini_token) > GUNLUK_TOKEN_LIMIT:
             raise BudgetExceededError(
                 f"Günlük limit aşıldı: {bugun}/{GUNLUK_TOKEN_LIMIT}. Tahmini ek token: {tahmini_token}."
@@ -1152,8 +1200,9 @@ def toplu_siniflandir(
     def calistir(username: str) -> dict[str, Any] | None:
         return temel_analiz_safe(username, model=model, force=force, client=client)
 
+    gorev = profil.gorev_sarmala(calistir)
     with ThreadPoolExecutor(max_workers=FAL_PARALEL_WORKER) as executor:
-        futures = {executor.submit(calistir, username): username for username in kullanicilar}
+        futures = {executor.submit(gorev, username): username for username in kullanicilar}
         for future in as_completed(futures):
             username = futures[future]
             tamamlanan += 1
@@ -1171,7 +1220,7 @@ def toplu_siniflandir(
                 db.log_yaz("HATA", "vlm", hata)
             if ilerleme_cb:
                 ilerleme_cb(tamamlanan, toplam, username, hata)
-            if db.bugun_token_toplam() >= GUNLUK_TOKEN_LIMIT:
+            if db.bugun_token_toplam_global() >= GUNLUK_TOKEN_LIMIT:
                 for bekleyen in futures:
                     bekleyen.cancel()
                 break
@@ -1332,8 +1381,9 @@ def toplu_derin_analiz(username_listesi: list[str], ilerleme_cb=None, force: boo
     sonuclar: list[dict[str, Any]] = []
     toplam = len(kullanicilar)
     tamamlanan = 0
+    gorev = profil.gorev_sarmala(derin_analiz_safe)
     with ThreadPoolExecutor(max_workers=FAL_PARALEL_WORKER) as executor:
-        futures = {executor.submit(derin_analiz_safe, u, force, model, client): u for u in kullanicilar}
+        futures = {executor.submit(gorev, u, force, model, client): u for u in kullanicilar}
         for future in as_completed(futures):
             username = futures[future]
             tamamlanan += 1
@@ -1343,7 +1393,7 @@ def toplu_derin_analiz(username_listesi: list[str], ilerleme_cb=None, force: boo
                 sonuclar.append(sonuc)
             if ilerleme_cb:
                 ilerleme_cb(tamamlanan, toplam, username, hata)
-            if db.bugun_token_toplam() >= GUNLUK_TOKEN_LIMIT:
+            if db.bugun_token_toplam_global() >= GUNLUK_TOKEN_LIMIT:
                 for bekleyen in futures:
                     bekleyen.cancel()
                 break
@@ -1727,8 +1777,9 @@ def llm_kriter_ayikla(
             "neden": neden,
         }
 
+    gorev = profil.gorev_sarmala(_tek_degerlendir)
     with ThreadPoolExecutor(max_workers=FAL_PARALEL_WORKER) as executor:
-        futures = {executor.submit(_tek_degerlendir, u): u["username"] for u in kullanicilar}
+        futures = {executor.submit(gorev, u): u["username"] for u in kullanicilar}
         for future in as_completed(futures):
             uname = futures[future]
             tamamlanan += 1
@@ -1742,7 +1793,7 @@ def llm_kriter_ayikla(
                 db.log_yaz("UYARI", "kriter_ayikla", f"{uname}: {hata}")
             if ilerleme_cb:
                 ilerleme_cb(tamamlanan, toplam, uname, hata)
-            if db.bugun_token_toplam() >= GUNLUK_TOKEN_LIMIT:
+            if db.bugun_token_toplam_global() >= GUNLUK_TOKEN_LIMIT:
                 for bekleyen in futures:
                     bekleyen.cancel()
                 break

@@ -13,7 +13,7 @@ Designed for community managers, researchers, agencies, and product builders, it
 ## Key Capabilities
 
 ### 1. Promptable Target Persona & Trust Scale
-- Instead of hardcoded scoring, configure **who the system looks for** and **how trust/relevance is scored** directly in the UI (`VLM Settings`).
+- Instead of hardcoded scoring, configure **who the system looks for** and **how trust/relevance is scored** directly in the UI (`Prompt & VLM Settings`).
 - Built-in presets (**General Ethical Profiling**, **Academics & Researchers**, **Creators & Influencers**, **Tech & Founders**) or a **Custom Free-Text Prompt**.
 - Bilingual UI with instant **Turkish (TR) / English (EN)** switching in the sidebar.
 
@@ -62,6 +62,14 @@ Designed for community managers, researchers, agencies, and product builders, it
 - **Full data-quality pass:** re-parses every stored bio with the current city/school/interest parser, refreshes the 7-layer location fusion for all profiles, and backfills only the VLM analyses that are actually missing (resumable, budget-checked before each call).
 - **Latest maintenance snapshot:** `1,877` bios re-parsed with zero invalid JSON, city coverage `457 → 525` profiles, location fusion refreshed for `2,868` profiles, and VLM analyses `1,740 → 2,270` at roughly `753k` input tokens (well below the 2M/day cap). The remaining `598` bot-prefiltered rows have no bio or profile picture, so no VLM call is spent on them.
 
+### 9. Isolated Workspaces (Profiles)
+- Run multiple independent research tracks—for example `Profil 1` (existing general data), `Profil 2` (food pages), and `Profil 3` (tech pages)—without data bleed.
+- Each workspace owns its **SQLite database, target pages, likers, network data, prompts, persona settings, VLM cache, logs, and image/research caches**.
+- Select the active workspace from the sidebar; the whole UI, collection pipeline, analysis queues, charts, and network jobs follow that workspace. Background jobs keep writing to the workspace they were started in even if you switch views.
+- Existing data is preserved exactly as **Profil 1** (`data/`). New workspaces live under `data/profiller/profil_N/`. Archiving moves a workspace to `data/profiller/_arsiv/` instead of deleting it; `Profil 1` cannot be archived.
+- The **2,000,000 input-token/day** fal.ai budget is shared across all workspaces, while per-workspace token usage remains visible in the dashboard and charts.
+- New workspaces can optionally copy the active workspace's prompts and persona settings as a starting point; after creation the copies are fully independent.
+
 ---
 
 ## Setup
@@ -80,11 +88,13 @@ pip install -r requirements.txt
 cp .env.example .env   # PowerShell: Copy-Item .env.example .env
 ```
 
-Set `FAL_KEY` in `.env` or enter it directly in the **VLM Settings** page.
+Set `FAL_KEY` in `.env` or enter it directly in the **Prompt & VLM Settings** page.
 
 ```bash
 streamlit run app.py
 ```
+
+On first start, the existing `data/app.db` and `data/prompts.yaml` are registered as **Profil 1** without modification. Create additional workspaces from the **Workspaces** page or the sidebar; each one gets a fresh database under `data/profiller/`.
 
 ---
 
@@ -94,7 +104,8 @@ streamlit run app.py
 |---|---|
 | `app.py` | Home dashboard, workflow overview, and live metrics |
 | `db.py` | SQLite (WAL) schema, idempotent migrations, and query helpers |
-| `modules/ui.py` | Brutalist slate-blue theme, Plotly styling, and TR/EN i18n switcher |
+| `modules/ui.py` | Brutalist slate-blue theme, workspace selector, Plotly styling, and TR/EN i18n switcher |
+| `modules/profil.py` | Workspace registry, active-workspace context, isolation paths, and create/rename/archive operations |
 | `modules/discovery_v2.py` | Smart post scoring, co-occurrence, commenters, and unique-user limits |
 | `modules/classifier_v2.py` | 3-pass multi-modal classifier and budget estimator |
 | `modules/location_engine.py` | 7-layer location fusion engine |
@@ -103,4 +114,5 @@ streamlit run app.py
 | `modules/bio_parser.py` & `bio_intel.py` | Bio entity extraction, 81-province city matching, DuckDuckGo research, and confidence calibration |
 | `modules/network_intel.py` | Followers/following collection, bio enrichment, and network-level aggregation |
 | `modules/vlm_analyzer.py` | fal.ai / OpenRouter VLM client, token budgeting, schema repair, persona prompts, and reports |
-| `pages/1_Ayarlar.py` .. `10_Ag_Analizi.py` | Multi-page Streamlit interface |
+| `pages/0_Profiller.py` .. `10_Ag_Analizi.py` | Multi-page Streamlit interface (workspaces, prompts, collection, analysis, network) |
+| `data/profiller/` | Workspace registry and isolated per-workspace data directories (git-ignored) |

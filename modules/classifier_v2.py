@@ -8,7 +8,7 @@ from typing import Any
 
 import db
 from config import FAL_MODEL_KALITE, FAL_PARALEL_WORKER, GUNLUK_TOKEN_LIMIT
-from modules import bio_intel, bio_parser, interpreter, location_engine, quality, vlm_analyzer
+from modules import bio_intel, bio_parser, interpreter, location_engine, profil, quality, vlm_analyzer
 
 PASS2_SYSTEM_PROMPT = """Sen bir OSINT analistisin. Sana profil fotoğrafı + bio + kullanıcının son paylaşım görselleri ve caption'ları verilecek. ÇOK KATMANLI analiz yap.
 
@@ -372,8 +372,9 @@ def toplu_siniflandir_v2(
             return pass3_uzman_analiz(client, uname)
         return r2
 
+    gorev = profil.gorev_sarmala(_calistir)
     with ThreadPoolExecutor(max_workers=FAL_PARALEL_WORKER) as executor:
-        futures = {executor.submit(_calistir, u): u for u in kullanicilar}
+        futures = {executor.submit(gorev, u): u for u in kullanicilar}
         for future in as_completed(futures):
             uname = futures[future]
             tamamlanan += 1
@@ -387,7 +388,7 @@ def toplu_siniflandir_v2(
                 db.log_yaz("UYARI", "classifier_v2", f"{uname}: {hata}")
             if ilerleme_cb:
                 ilerleme_cb(tamamlanan, toplam, uname, hata)
-            if db.bugun_token_toplam() >= GUNLUK_TOKEN_LIMIT:
+            if db.bugun_token_toplam_global() >= GUNLUK_TOKEN_LIMIT:
                 for bekleyen in futures:
                     bekleyen.cancel()
                 break

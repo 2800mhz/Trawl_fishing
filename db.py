@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from config import DB_PATH, VLM_CACHE_SAAT
+from config import VLM_CACHE_SAAT
+from modules import profil
 
 KULLANICI_KOLONLARI = {
     "username",
@@ -335,10 +338,11 @@ def lokal_zaman(deger: str | datetime | None) -> str:
 
 
 def baglan() -> sqlite3.Connection:
-    """WAL modunda SQLite bağlantısı döner."""
+    """Aktif profilin WAL modunda SQLite bağlantısını döner."""
 
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30)
+    db_yolu = profil.db_yolu()
+    db_yolu.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_yolu, check_same_thread=False, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=30000")
@@ -1048,6 +1052,7 @@ def api_kullanim_ekle(
 ) -> None:
     """Her fal.ai çağrısının token kullanımını kaydeder."""
 
+    global _GLOBAL_TOKEN_CACHE
     satirlar = [
         (
             model or "",
@@ -1067,10 +1072,12 @@ def api_kullanim_ekle(
             """,
             satirlar,
         )
+    with _GLOBAL_TOKEN_KILIT:
+        _GLOBAL_TOKEN_CACHE = None
 
 
 def bugun_token_toplam() -> int:
-    """Bugünkü toplam input token kullanımını döner (UTC)."""
+    """Aktif profilin bugünkü toplam input token kullanımını döner (UTC)."""
 
     with _islem() as conn:
         return int(
@@ -1082,6 +1089,88 @@ def bugun_token_toplam() -> int:
                 """
             ).fetchone()[0]
         )
+
+
+_GLOBAL_TOKEN_CACHE: tuple[float, int] | None = None
+_GLOBAL_TOKEN_KILIT = threading.Lock()
+
+
+def bugun_token_toplam_global(ttl: float = 5.0) -> int:
+    """Tüm profillerin bugünkü input token toplamını döner.
+
+    Günlük bütçe globaldir; profil başına ayrı limit uygulanmaz. Sonuç kısa
+    süreliğine önbelleklenir, böylece her VLM çağrısında tüm veritabanları
+    açılmaz.
+    """
+
+    global _GLOBAL_TOKEN_CACHE
+    simdi = time.monotonic()
+    with _GLOBAL_TOKEN_KILIT:
+        if _GLOBAL_TOKEN_CACHE and simdi - _GLOBAL_TOKEN_CACHE[0] < ttl:
+            return _GLOBAL_TOKEN_CACHE[1]
+
+    toplam = 0
+    for kayit in profil.profiller():
+        try:
+            yol = profil.dizin(str(kayit["id"])) / "app.db"
+        except (ValueError, KeyError):
+            continue
+        if not yol.exists():
+            continue
+        try:
+            conn = sqlite3.connect(f"file:{yol.as_posix()}?mode=ro", uri=True, timeout=5)
+            try:
+                toplam += int(
+                    conn.execute(
+                        """
+                        SELECT COALESCE(SUM(input_tokens), 0)
+                        FROM api_kullanim
+                        WHERE date(ts)=date('now')
+                        """
+                    ).fetchone()[0]
+                )
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            continue
+
+    with _GLOBAL_TOKEN_KILIT:
+        _GLOBAL_TOKEN_CACHE = (simdi, toplam)
+    return toplam
+
+
+def profil_istatistik(profil_id: str) -> dict[str, int]:
+    """Bir profilin veritabanından özet sayıları (salt okunur) döner."""
+
+    try:
+        yol = profil.dizin(profil_id) / "app.db"
+    except ValueError:
+        return {"kullanici": 0, "hedef": 0, "liker": 0, "bugun_token": 0}
+    if not yol.exists():
+        return {"kullanici": 0, "hedef": 0, "liker": 0, "bugun_token": 0}
+
+    sonuc = {"kullanici": 0, "hedef": 0, "liker": 0, "bugun_token": 0}
+    try:
+        conn = sqlite3.connect(f"file:{yol.as_posix()}?mode=ro", uri=True, timeout=5)
+        try:
+            for anahtar, sorgu in (
+                ("kullanici", "SELECT COUNT(*) FROM kullanicilar"),
+                ("hedef", "SELECT COUNT(*) FROM hedef_sayfalar"),
+                ("liker", "SELECT COUNT(*) FROM likerler"),
+                (
+                    "bugun_token",
+                    "SELECT COALESCE(SUM(input_tokens), 0) FROM api_kullanim WHERE date(ts)=date('now')",
+                ),
+            ):
+                try:
+                    sonuc[anahtar] = int(conn.execute(sorgu).fetchone()[0])
+                except sqlite3.Error:
+                    pass
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        pass
+    return sonuc
 
 
 def son_7_gun_kullanim() -> list[dict[str, Any]]:
@@ -1219,9 +1308,9 @@ def log_son(n: int = 50) -> list[dict[str, Any]]:
 
 
 def db_yolu() -> Path:
-    """Veritabanı yolunu döner."""
+    """Aktif profilin veritabanı yolunu döner."""
 
-    return DB_PATH
+    return profil.db_yolu()
 
 
 # ------------------------------ v2 Zeka Katmanı Yardımcıları ------------------------------

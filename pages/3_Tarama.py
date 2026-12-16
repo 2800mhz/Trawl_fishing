@@ -8,7 +8,7 @@ import streamlit as st
 import db
 import ig_client
 from config import DISCOVERY_POST_SAYISI, GUNLUK_LIKER_LIMIT, KVKK_UYARISI
-from modules import discovery, discovery_v2, pipeline, ui, vlm_analyzer
+from modules import discovery, discovery_v2, pipeline, profil, ui, vlm_analyzer
 
 ui.tema_uygula()
 st.title(ui.t("Tarama", "Discovery & Scanning"))
@@ -18,6 +18,11 @@ db.kur()
 hedefler = db.hedef_listele(aktif=True)
 otomatik = pipeline.OTOMATIK_PIPELINE
 durum = otomatik.durum_al()
+aktif = profil.aktif_profil()
+st.caption(
+    f"Çalışma alanı: **{aktif.get('ad')}** · Bu alanın bugünkü tokenı: "
+    f"{db.bugun_token_toplam():,} · Tüm alanlar: {db.bugun_token_toplam_global():,}".replace(",", ".")
+)
 
 # KPI
 c1, c2, c3, c4 = st.columns(4)
@@ -236,6 +241,17 @@ with oto_tab:
     else:
         st.info("Otomatik pipeline için aktif hedef ekleyin.")
 
+    calisan_durum = otomatik.durum_al()
+    if (
+        calisan_durum.get("calisiyor")
+        and calisan_durum.get("profil_id")
+        and calisan_durum.get("profil_id") != str(aktif.get("id"))
+    ):
+        st.warning(
+            f"Otomatik pipeline başka bir çalışma alanında çalışıyor "
+            f"(`{calisan_durum.get('profil_id')}`). Bu alanda yeni iş başlatmadan önce DUR ile durdurun."
+        )
+
     surekli = st.checkbox("Sürekli tekrarla", value=True)
     otomatik_model = vlm_analyzer._model_al()
     st.caption(f"Model: `{otomatik_model}`")
@@ -271,6 +287,10 @@ with oto_tab:
     m3.metric("Kuyruk", durum["kuyruk"])
     m4.metric("Kabul", durum["kabul_sayisi"])
     m5.metric("Token", f"{durum['bugun_token']} / {durum['token_limit']}")
+    st.caption(
+        f"Token değeri tüm çalışma alanlarının ortak bütçesidir. "
+        f"Bu alan: {durum.get('profil_token', 0):,}".replace(",", ".")
+    )
 
     with st.expander("Otomatik pipeline logu", expanded=True):
         if st.button("Logu yenile"):

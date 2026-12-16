@@ -11,16 +11,14 @@ load_dotenv()
 
 BASE_DIR = Path(__file__).parent
 DATA_DIR = BASE_DIR / "data"
-PP_CACHE = DATA_DIR / "pp_cache"
-POST_CACHE = DATA_DIR / "post_cache"
-LINK_CACHE = DATA_DIR / "link_cache"
-DB_PATH = DATA_DIR / "app.db"
-PROMPTS_PATH = DATA_DIR / "prompts.yaml"
 SESSION_DIR = BASE_DIR / "sessions"
 CONFIG_OVERRIDES_PATH = DATA_DIR / "config_overrides.json"
 SESSION_FILE = SESSION_DIR / "session.json"
 
-for klasor in (DATA_DIR, PP_CACHE, POST_CACHE, LINK_CACHE, SESSION_DIR):
+# Profil (çalışma alanı) yolları `modules/profil.py` tarafından dinamik çözülür.
+# Profil 1 mevcut `data/` dizinini kullanır; yeni profiller `data/profiller/` altındadır.
+
+for klasor in (DATA_DIR, SESSION_DIR):
     klasor.mkdir(parents=True, exist_ok=True)
 
 # fal.ai

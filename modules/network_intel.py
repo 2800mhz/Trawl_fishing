@@ -21,7 +21,7 @@ from config import (
     AG_PROFIL_SLEEP,
     NETWORK_SLEEP,
 )
-from modules import bio_parser
+from modules import bio_parser, profil
 
 
 def _username(deger: Any) -> str:
@@ -667,6 +667,7 @@ class AgZenginlestirici:
         self.istemci_uret: Callable[[], Any] | None = None
         self.son_hata = ""
         self.baslangic_ts = ""
+        self.profil_id = ""
 
     def _emit(self, seviye: str, mesaj: str) -> None:
         kayit = {"ts": _simdi(), "seviye": seviye, "mesaj": mesaj}
@@ -704,9 +705,10 @@ class AgZenginlestirici:
         self.baslangic_ts = _simdi()
         self.mesajlar.clear()
         self.calisiyor = True
+        self.profil_id = profil.aktif_id()
         self.thread = threading.Thread(
-            target=self._calistir,
-            args=(client, username, bekleyen),
+            target=profil.baglam_ile,
+            args=(self.profil_id, self._calistir, client, username, bekleyen),
             daemon=True,
             name="ig-osint-ag-zenginlestirme",
         )
@@ -736,8 +738,20 @@ class AgZenginlestirici:
                     hiz = round(islenen / gecen * 60, 1)
             except (TypeError, ValueError):
                 hiz = 0.0
+        db_pid = self.profil_id if self.calisiyor else ""
+        if db_pid:
+            bugun = profil.baglam_ile(db_pid, db.ag_bugun_zenginlestirilen)
+            bekleyen = (
+                len(profil.baglam_ile(db_pid, db.ag_bekleyen_profiller, self.hedef))
+                if self.hedef
+                else 0
+            )
+        else:
+            bugun = db.ag_bugun_zenginlestirilen()
+            bekleyen = len(db.ag_bekleyen_profiller(self.hedef)) if self.hedef else 0
         return {
             "calisiyor": self.calisiyor,
+            "profil_id": self.profil_id,
             "hedef": self.hedef,
             "islenen": islenen,
             "toplam": self.toplam,
@@ -747,9 +761,9 @@ class AgZenginlestirici:
             "son_hata": self.son_hata,
             "mesajlar": mesajlar[-80:],
             "baslangic_ts": baslangic_ts,
-            "bugun": db.ag_bugun_zenginlestirilen(),
+            "bugun": bugun,
             "gunluk_limit": AG_GUNLUK_PROFIL_LIMIT,
-            "bekleyen": len(db.ag_bekleyen_profiller(self.hedef)) if self.hedef else 0,
+            "bekleyen": bekleyen,
         }
 
     def _parti_isle(
@@ -783,11 +797,12 @@ class AgZenginlestirici:
                     _sleep()
 
         is_sayisi = min(len(havuz), len(parti))
+        gorev = profil.gorev_sarmala(isci)
         with ThreadPoolExecutor(
             max_workers=is_sayisi, thread_name_prefix="ag-profil"
         ) as executor:
             gelecekler = [
-                executor.submit(isci, indeks, uye) for indeks, uye in enumerate(parti)
+                executor.submit(gorev, indeks, uye) for indeks, uye in enumerate(parti)
             ]
             for gelecek in as_completed(gelecekler):
                 gelecek.result()

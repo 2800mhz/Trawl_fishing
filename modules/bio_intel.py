@@ -12,11 +12,7 @@ import requests
 from bs4 import BeautifulSoup
 
 import db
-from config import DATA_DIR
-from modules import bio_parser, cross_signal
-
-INTEL_CACHE = DATA_DIR / "intel_cache"
-INTEL_CACHE.mkdir(parents=True, exist_ok=True)
+from modules import bio_parser, cross_signal, profil
 
 WEB_HEADERS = {
     "User-Agent": (
@@ -41,7 +37,7 @@ def duckduckgo_ara(sorgu: str, max_sonuc: int = 3) -> list[dict[str, str]]:
     if not temiz_sorgu or len(temiz_sorgu) < 3:
         return []
 
-    cache_yolu = INTEL_CACHE / f"ddg_{hashlib.md5(temiz_sorgu.encode('utf-8')).hexdigest()}.json"
+    cache_yolu = profil.intel_cache() / f"ddg_{hashlib.md5(temiz_sorgu.encode('utf-8')).hexdigest()}.json"
     if cache_yolu.exists():
         try:
             veri = json.loads(cache_yolu.read_text(encoding="utf-8"))

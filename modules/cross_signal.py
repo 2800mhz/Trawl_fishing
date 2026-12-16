@@ -13,7 +13,7 @@ import requests
 from bs4 import BeautifulSoup
 
 import db
-from config import LINK_CACHE
+from modules import profil
 from modules.bio_parser import SEHIR_DESENI
 
 EMOJI_DESENI = re.compile(
@@ -139,7 +139,7 @@ def bio_link_scrape(url: str) -> dict[str, str]:
     if not url or not re.match(r"^https?://", url, re.IGNORECASE):
         return {"hata": "Geçersiz veya boş bağlantı."}
 
-    cache = LINK_CACHE / f"{hashlib.md5(url.encode()).hexdigest()}.json"
+    cache = profil.link_cache() / f"{hashlib.md5(url.encode()).hexdigest()}.json"
     if cache.exists():
         try:
             return json.loads(cache.read_text(encoding="utf-8"))

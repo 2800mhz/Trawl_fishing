@@ -5,8 +5,8 @@ from __future__ import annotations
 import streamlit as st
 
 import db
-from config import KVKK_UYARISI
-from modules import ui, vlm_analyzer
+from config import GUNLUK_TOKEN_LIMIT, KVKK_UYARISI
+from modules import profil, ui, vlm_analyzer
 
 st.set_page_config(page_title="Trawl Fishing · OSINT", layout="wide")
 ui.tema_uygula()
@@ -24,6 +24,8 @@ kullanicilar = db.kullanici_listele()
 siniflandirilan = [k for k in kullanicilar if k.get("vlm_ts")]
 raporlanan = [k for k in kullanicilar if k.get("osint_rapor_ts")]
 persona = vlm_analyzer.persona_ayari_al()
+prompt_veri = vlm_analyzer.prompt_yukle()
+aktif = profil.aktif_profil()
 
 c1, c2, c3, c4 = st.columns(4)
 c1.metric(ui.t("Toplam Profil", "Total Profiles"), len(kullanicilar))
@@ -31,7 +33,39 @@ c2.metric(ui.t("Sınıflandırılan", "Classified"), len(siniflandirilan))
 c3.metric(ui.t("Kapsamlı Rapor", "Full Reports"), len(raporlanan))
 c4.metric(ui.t("Bugün Token", "Tokens Today"), db.bugun_token_toplam())
 
-st.info(f"**{ui.t('Aktif Hedef Persona', 'Active Target Persona')}:** `{persona['preset']}` — {persona['prompt']}")
+st.caption(
+    ui.t(
+        f"Günlük toplam: {db.bugun_token_toplam_global():,} / {GUNLUK_TOKEN_LIMIT:,} input token "
+        "(tüm çalışma alanları ortak bütçe).",
+        f"Daily total: {db.bugun_token_toplam_global():,} / {GUNLUK_TOKEN_LIMIT:,} input tokens "
+        "(shared budget across workspaces).",
+    ).replace(",", ".")
+)
+
+st.info(
+    ui.t(
+        f"**Aktif çalışma alanı:** {aktif.get('ad')} · **Prompt versiyonu:** `{prompt_veri.get('prompt_versiyon', '')}` · "
+        f"**Hedef persona:** `{persona['preset']}`",
+        f"**Active workspace:** {aktif.get('ad')} · **Prompt version:** `{prompt_veri.get('prompt_versiyon', '')}` · "
+        f"**Target persona:** `{persona['preset']}`",
+    )
+)
+st.markdown(
+    ui.t(
+        f"**{persona['prompt']}**",
+        f"**{persona['prompt']}**",
+    )
+)
+
+link1, link2 = st.columns(2)
+link1.page_link(
+    "pages/2_VLM_Ayarlari.py",
+    label=ui.t("Promptları düzenle", "Edit prompts"),
+)
+link2.page_link(
+    "pages/0_Profiller.py",
+    label=ui.t("Çalışma alanlarını yönet", "Manage workspaces"),
+)
 
 st.divider()
 st.subheader(ui.t("Sistem Nasıl Çalışır?", "How It Works"))

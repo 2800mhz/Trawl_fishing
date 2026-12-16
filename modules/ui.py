@@ -8,6 +8,7 @@ from typing import Any
 import streamlit as st
 
 from config import CONFIG_OVERRIDES_PATH
+from modules import profil
 
 PALET = {
     "bg": "#0f1419",
@@ -283,10 +284,57 @@ def t(tr_metin: str, en_metin: str) -> str:
     return en_metin if dil_al() == "en" else tr_metin
 
 
-def tema_uygula() -> None:
-    """Brutalist gri-mavi OSINT temasını ve dil seçicisini sayfaya uygular."""
+_PROFIL_DISI_ANAHTARLAR = {"ui_lang", "profil_id", "_sidebar_ui_lang"}
 
-    st.markdown(BRUTALIST_CSS, unsafe_allow_html=True)
+
+def profil_degistir(profil_id: str) -> None:
+    """Aktif çalışma alanını değiştirir, profile ait oturum verilerini temizler."""
+
+    profil.aktif_yap(profil_id)
+    st.session_state["profil_id"] = profil_id
+    for anahtar in list(st.session_state.keys()):
+        if anahtar not in _PROFIL_DISI_ANAHTARLAR:
+            del st.session_state[anahtar]
+    st.rerun()
+
+
+def _profil_secici(aktif_pid: str) -> None:
+    """Kenar çubuğunda izole çalışma alanı seçicisini ve kısayolları çizer."""
+
+    kayitlar = profil.profiller()
+    isimler = {str(k["id"]): str(k.get("ad") or k["id"]) for k in kayitlar}
+    st.sidebar.markdown(f"**{t('Çalışma alanı', 'Workspace')}**")
+    secim = st.sidebar.selectbox(
+        t("Aktif çalışma alanı", "Active workspace"),
+        list(isimler),
+        index=list(isimler).index(aktif_pid),
+        format_func=lambda pid: isimler.get(pid, pid),
+        label_visibility="collapsed",
+    )
+    if secim != aktif_pid:
+        profil_degistir(secim)
+    st.sidebar.caption(
+        t(
+            f"Aktif: {isimler[aktif_pid]} · verileri izole",
+            f"Active: {isimler[aktif_pid]} · data isolated",
+        )
+    )
+    try:
+        st.sidebar.page_link(
+            "pages/0_Profiller.py",
+            label=t("Çalışma alanlarını yönet", "Manage workspaces"),
+        )
+        st.sidebar.page_link(
+            "pages/2_VLM_Ayarlari.py",
+            label=t("Promptları düzenle", "Edit prompts"),
+        )
+    except Exception:
+        # Eski Streamlit sürümlerinde page_link yoksa gezinme üst menüden yapılır.
+        pass
+    st.sidebar.divider()
+
+
+def _dil_secici() -> None:
     mevcut = _dil_oku()
     secim = st.sidebar.radio(
         "Dil / Language",
@@ -299,6 +347,22 @@ def tema_uygula() -> None:
     if secim != mevcut:
         _dil_kaydet(secim)
         st.rerun()
+
+
+def tema_uygula() -> None:
+    """Temayı, aktif çalışma alanını ve dil seçicisini sayfaya uygular."""
+
+    st.markdown(BRUTALIST_CSS, unsafe_allow_html=True)
+    profil.kur()
+    kayitlar = profil.profiller()
+    gecerli = {str(k["id"]) for k in kayitlar}
+    pid = st.session_state.get("profil_id") or profil.varsayilan_id()
+    if pid not in gecerli:
+        pid = profil.varsayilan_id()
+    st.session_state["profil_id"] = pid
+    profil.aktif_yap(pid)
+    _profil_secici(pid)
+    _dil_secici()
 
 
 def plotly_tema(fig: Any) -> Any:

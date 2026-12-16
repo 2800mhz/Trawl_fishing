@@ -15,12 +15,20 @@ from config import (
     AG_PARALEL_SAYISI,
     KVKK_UYARISI,
 )
-from modules import network_intel, pipeline, ui
+from modules import network_intel, pipeline, profil, ui
 
 ui.tema_uygula()
 st.title(ui.t("Ağ Analizi", "Network Analysis"))
 st.warning(ui.t(KVKK_UYARISI, "This tool collects personal data (OSINT). Usage responsibility belongs to the user."))
 db.kur()
+
+aktif = profil.aktif_profil()
+st.caption(
+    ui.t(
+        f"Çalışma alanı: **{aktif.get('ad')}** · Ağ hedefleri ve toplanan üyeler bu alana özeldir.",
+        f"Workspace: **{aktif.get('ad')}** · Network targets and collected members belong to this workspace.",
+    )
+)
 
 
 def _sayi(deger) -> str:
@@ -293,6 +301,21 @@ if tr_sinyal:
     st.info(ui.t("Ağ sinyali — " + " · ".join(tr_sinyal), "Network signal — " + " · ".join(en_sinyal)))
 
 # ------------------------------ Bio zenginleştirme ------------------------------
+
+z_durum = network_intel.ZENGINLESTIRICI.durum_al()
+if (
+    z_durum.get("calisiyor")
+    and z_durum.get("profil_id")
+    and z_durum.get("profil_id") != str(aktif.get("id"))
+):
+    st.warning(
+        ui.t(
+            f"Bio zenginleştirme başka bir çalışma alanında çalışıyor "
+            f"(`{z_durum.get('profil_id')}`). Bu alanda yeni iş başlatmadan önce DUR ile durdurun.",
+            f"Bio enrichment is running in another workspace "
+            f"(`{z_durum.get('profil_id')}`). Stop it with STOP before starting work here.",
+        )
+    )
 
 with st.expander(ui.t("Bio zenginleştirme", "Bio enrichment"), expanded=bekleyen > 0):
     z1, z2, z3, z4, z5 = st.columns(5)

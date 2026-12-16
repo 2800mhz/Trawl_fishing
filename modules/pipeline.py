@@ -11,7 +11,7 @@ from typing import Any
 
 import db
 from config import GUNLUK_TOKEN_LIMIT, PIPELINE_SLEEP
-from modules import analyzer, collector, discovery, vlm_analyzer
+from modules import analyzer, collector, discovery, profil, vlm_analyzer
 
 
 def _simdi() -> str:
@@ -46,6 +46,7 @@ class OtomatikPipeline:
         self.son_dongu_ts = ""
         self.son_hata = ""
         self.calisiyor = False
+        self.profil_id = ""
 
     # ------------------------------ Durum ------------------------------
     def _emit(self, seviye: str, mesaj: str, modul: str = "pipeline") -> None:
@@ -68,21 +69,31 @@ class OtomatikPipeline:
         with self.lock:
             mesajlar = list(self.mesajlar)
             hatalar = list(self.hatalar)
+            pid = self.profil_id if self.calisiyor else ""
+
+            def _sayilar() -> dict[str, int]:
+                return {
+                    "kuyruk": len(db.siniflandirilmamis_likerler()),
+                    "liker": db.liker_sayisi(),
+                    "profil_token": db.bugun_token_toplam(),
+                    "hedef_sayisi": len(db.hedef_listele(aktif=True)),
+                    "kabul_sayisi": len(db.kullanici_listele({"follow_status": "kabul"})),
+                    "kullanici_sayisi": len(db.kullanici_listele()),
+                }
+
+            sayilar = profil.baglam_ile(pid, _sayilar) if pid else _sayilar()
             return {
                 "calisiyor": self.calisiyor,
+                "profil_id": self.profil_id,
                 "dongu": self.dongu,
                 "baslangic_ts": self.baslangic_ts,
                 "son_dongu_ts": self.son_dongu_ts,
                 "son_hata": self.son_hata,
                 "hatalar": hatalar[-50:],
                 "mesajlar": mesajlar[-100:],
-                "kuyruk": len(db.siniflandirilmamis_likerler()),
-                "liker": db.liker_sayisi(),
-                "bugun_token": db.bugun_token_toplam(),
+                "bugun_token": db.bugun_token_toplam_global(),
                 "token_limit": GUNLUK_TOKEN_LIMIT,
-                "hedef_sayisi": len(db.hedef_listele(aktif=True)),
-                "kabul_sayisi": len(db.kullanici_listele({"follow_status": "kabul"})),
-                "kullanici_sayisi": len(db.kullanici_listele()),
+                **sayilar,
             }
 
     # ------------------------------ Başlat / durdur ------------------------------
@@ -98,9 +109,10 @@ class OtomatikPipeline:
         self.hatalar = []
         self.mesajlar.clear()
         self.calisiyor = True
+        self.profil_id = profil.aktif_id()
         self.thread = threading.Thread(
-            target=self._calistir,
-            args=(client, model, surekli),
+            target=profil.baglam_ile,
+            args=(self.profil_id, self._calistir, client, model, surekli),
             daemon=True,
             name="ig-osint-otomatik-pipeline",
         )
@@ -146,7 +158,7 @@ class OtomatikPipeline:
                 if self.stop_event.is_set() or not surekli:
                     break
 
-                bugun_token = db.bugun_token_toplam()
+                bugun_token = db.bugun_token_toplam_global()
                 if bugun_token >= GUNLUK_TOKEN_LIMIT:
                     self._emit("UYARI", f"Bütçe doldu: {bugun_token}/{GUNLUK_TOKEN_LIMIT}.")
                     break
@@ -213,7 +225,7 @@ class OtomatikPipeline:
         # 2. Temel VLM kuyruğu
         kuyruk = db.siniflandirilmamis_likerler()
         self._emit("INFO", f"Temel VLM kuyruğu: {len(kuyruk)} kullanıcı.")
-        if kuyruk and db.bugun_token_toplam() < GUNLUK_TOKEN_LIMIT and not self.stop_event.is_set():
+        if kuyruk and db.bugun_token_toplam_global() < GUNLUK_TOKEN_LIMIT and not self.stop_event.is_set():
             try:
                 def temel_ilerleme(tamamlanan: int, toplam: int, username: str, hata_mesaji: str | None = None) -> None:
                     if hata_mesaji:
@@ -235,7 +247,7 @@ class OtomatikPipeline:
         for i, kullanici in enumerate(derin_bekleyenler, start=1):
             if self.stop_event.is_set():
                 return ozet
-            if db.bugun_token_toplam() >= GUNLUK_TOKEN_LIMIT:
+            if db.bugun_token_toplam_global() >= GUNLUK_TOKEN_LIMIT:
                 raise vlm_analyzer.BudgetExceededError("Günlük token limiti doldu.")
             username = kullanici["username"]
             self._emit("INFO", f"Derin toplama {i}/{len(derin_bekleyenler)}: {username}")
@@ -260,7 +272,7 @@ class OtomatikPipeline:
         # 4. Derin VLM
         kabul = [k for k in db.kullanici_listele({"follow_status": "kabul"}) if k.get("username")]
         derin_vlm_bekleyenler = [k["username"] for k in kabul if not k.get("derin_vlm_ts")]
-        if derin_vlm_bekleyenler and db.bugun_token_toplam() < GUNLUK_TOKEN_LIMIT and not self.stop_event.is_set():
+        if derin_vlm_bekleyenler and db.bugun_token_toplam_global() < GUNLUK_TOKEN_LIMIT and not self.stop_event.is_set():
             self._emit("INFO", f"Derin VLM kuyruğu: {len(derin_vlm_bekleyenler)} kullanıcı.")
             try:
                 def derin_ilerleme(tamamlanan: int, toplam: int, username: str, hata_mesaji: str | None = None) -> None:

@@ -18,5 +18,7 @@ data/link_cache/*
 data/intel_cache/*
 !data/intel_cache/.gitkeep
 data/config_overrides.json
+data/profil.json
+data/profiller/
 sessions/session.json
 .env
