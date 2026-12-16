@@ -361,6 +361,23 @@ def arsivle(profil_id: str) -> Path:
         return hedef
 
 
+def arsiv_kalici_sil(arsiv_adi: str) -> Path:
+    """`_arsiv` altındaki bir klasörü kalıcı olarak siler (geri alınamaz)."""
+
+    temiz = (arsiv_adi or "").strip().strip("/\\")
+    if not temiz or temiz in {".", ".."} or "/" in temiz or "\\" in temiz:
+        raise ValueError(f"Geçersiz arşiv adı: {arsiv_adi!r}")
+    with _KILIT:
+        hedef = (ARSIV_DIR.resolve() / temiz).resolve()
+        kok = ARSIV_DIR.resolve()
+        if hedef != kok / temiz or kok not in hedef.parents:
+            raise ValueError(f"Arşiv dizini dışında silme engellendi: {arsiv_adi!r}")
+        if not hedef.exists() or not hedef.is_dir():
+            raise ValueError(f"Arşiv bulunamadı: {arsiv_adi}")
+        shutil.rmtree(hedef, ignore_errors=False)
+        return hedef
+
+
 def baglam_ile(profil_id: str, fonksiyon: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
     """Fonksiyonu belirtilen profil bağlamında çalıştırır (thread-safe)."""
 

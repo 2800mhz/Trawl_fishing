@@ -421,10 +421,21 @@ else:
 
 st.divider()
 st.subheader(ui.t("CSV indir", "Download CSV"))
+st.caption(
+    ui.t(
+        "Hassas alanlar (semt, kişisel not, ilişki çıkarımı) varsayılan kapalıdır; seçerek ekleyin.",
+        "Sensitive fields (district, personal note, relationship inference) are off by default; opt in to include.",
+    )
+)
+csv_semtl = st.checkbox(ui.t("Semt alanını ekle", "Include district"), value=False, key="csv_semt")
+csv_kisisel = st.checkbox(ui.t("Kişisel notları ekle", "Include personal notes"), value=False, key="csv_kisisel")
+csv_iliski = st.checkbox(ui.t("İlişki çıkarımını ekle", "Include relationship inference"), value=False, key="csv_iliski")
 if kullanicilar:
     csv_satirlar: list[dict[str, Any]] = []
     for _k in kullanicilar:
-        _s = dict(_k)
+        _s = guvenlik_filtre.csv_satiri_hassas_cikar(
+            dict(_k), semt=csv_semtl, kisisel=csv_kisisel, iliski=csv_iliski
+        )
         for _alan in ("bio_varliklar", "bio_arastirma", "osint_rapor", "post_gorsel_vlm"):
             if _s.get(_alan):
                 try:

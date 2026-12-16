@@ -15,10 +15,12 @@ db.kur()
 st.title("Trawl Fishing")
 st.caption(
     ui.t(
-        "Hedef kitleleri (içerik üreticileri, sektör profesyonelleri, akademisyenler, topluluklar) etik sınırlar içinde keşfetmek ve analiz etmek için lokal, promptlanabilir OSINT paneli.",
-        "Local, promptable OSINT workspace for ethical target-audience discovery, multi-pass profiling, and intelligence reporting.",
+        "Hedef kitleleri etik sınırlar içinde keşfetmek ve analiz etmek için arayüzü ve veritabanı yerelde çalışan, promptlanabilir OSINT paneli. Not: profil fotoğrafı, post görselleri, caption ve bio analiz için fal.ai/OpenRouter'a gönderilir (yurt dışı aktarım, KVKK m.9).",
+        "Promptable OSINT workspace with local UI and database for ethical audience discovery and profiling. Note: profile photos, post images, captions and bios are sent to fal.ai/OpenRouter for analysis (cross-border transfer, KVKK art.9).",
     )
 )
+if not ui.yurt_disi_onay_kutusu():
+    st.stop()
 
 kullanicilar = db.kullanici_listele()
 siniflandirilan = [k for k in kullanicilar if k.get("vlm_ts")]

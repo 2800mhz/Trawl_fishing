@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import time
 from contextlib import contextmanager
-from datetime import UTC, datetime, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from config import CELISKI_ESIK, VLM_CACHE_SAAT
+from config import CELISKI_ESIK, SAKLAMA_GUN, VLM_CACHE_SAAT
 from modules import profil
 
 KULLANICI_KOLONLARI = {
@@ -1437,6 +1438,352 @@ def log_son(n: int = 50) -> list[dict[str, Any]]:
         return _liste(
             conn.execute("SELECT * FROM log ORDER BY id DESC LIMIT ?", (int(n),)).fetchall()
         )
+
+
+def _log_kullanici_idleri(conn: sqlite3.Connection, username: str) -> list[int]:
+    """Log mesajında kullanıcı adı geçen kayıtların id listesi (kelime sınırlı)."""
+
+    desen = re.compile(r"(?:^|[^a-z0-9_.])" + re.escape(username) + r"(?:[^a-z0-9_.]|$)")
+    ids: list[int] = []
+    try:
+        satirlar = conn.execute("SELECT id, mesaj FROM log").fetchall()
+    except sqlite3.Error:
+        return []
+    for satir in satirlar:
+        try:
+            mesaj = str(satir["mesaj"] or "").lower()
+        except (KeyError, IndexError, TypeError):
+            continue
+        if desen.search(mesaj):
+            try:
+                ids.append(int(satir["id"]))
+            except (KeyError, IndexError, TypeError, ValueError):
+                continue
+    return ids
+
+
+def _tek_db_kisi_sil(yol: Path, username: str) -> dict[str, int]:
+    """Tek DB dosyasında kullanıcıya ait tüm satırları ve önbellek dosyalarını siler."""
+
+    sayim: dict[str, int] = {
+        "kullanicilar": 0,
+        "postlar": 0,
+        "tagged_postlar": 0,
+        "network": 0,
+        "likerler": 0,
+        "yorumcular": 0,
+        "segmentler": 0,
+        "hedef_sayfalar": 0,
+        "vlm_cache": 0,
+        "api_kullanim": 0,
+        "log": 0,
+        "dosya": 0,
+    }
+    conn = sqlite3.connect(yol, timeout=30)
+    conn.row_factory = sqlite3.Row
+    pp_hash = ""
+    image_hashler: list[str] = []
+    try:
+        conn.execute("PRAGMA busy_timeout=30000")
+        with conn:
+            try:
+                row = conn.execute(
+                    "SELECT pp_hash FROM kullanicilar WHERE username=?", (username,)
+                ).fetchone()
+                pp_hash = str((row["pp_hash"] if row else "") or "")
+            except sqlite3.Error:
+                pp_hash = ""
+            try:
+                image_hashler = [
+                    str(r["image_hash"] or "")
+                    for r in conn.execute(
+                        "SELECT image_hash FROM postlar WHERE username=?", (username,)
+                    ).fetchall()
+                    if r["image_hash"]
+                ]
+            except sqlite3.Error:
+                image_hashler = []
+            sorgular: list[tuple[str, tuple[Any, ...]]] = [
+                ("DELETE FROM kullanicilar WHERE username=?", (username,)),
+                ("DELETE FROM postlar WHERE username=?", (username,)),
+                (
+                    "DELETE FROM tagged_postlar WHERE username=? OR tagger_username=?",
+                    (username, username),
+                ),
+                (
+                    "DELETE FROM network WHERE username=? OR follows_username=?",
+                    (username, username),
+                ),
+                ("DELETE FROM likerler WHERE username=?", (username,)),
+                ("DELETE FROM yorumcular WHERE username=?", (username,)),
+                ("DELETE FROM segmentler WHERE username=?", (username,)),
+                ("DELETE FROM hedef_sayfalar WHERE username=?", (username,)),
+                ("DELETE FROM vlm_cache WHERE username=?", (username,)),
+                ("DELETE FROM api_kullanim WHERE username=?", (username,)),
+            ]
+            for sql, params in sorgular:
+                try:
+                    cur = conn.execute(sql, params)
+                    anahtar = sql.split()[2]
+                    if anahtar in sayim:
+                        sayim[anahtar] += max(0, cur.rowcount or 0)
+                except sqlite3.Error:
+                    continue
+            log_ids = _log_kullanici_idleri(conn, username)
+            for i in range(0, len(log_ids), 500):
+                parca = log_ids[i : i + 500]
+                try:
+                    cur = conn.execute(
+                        f"DELETE FROM log WHERE id IN ({','.join('?' for _ in parca)})",
+                        parca,
+                    )
+                    sayim["log"] += max(0, cur.rowcount or 0)
+                except sqlite3.Error:
+                    continue
+            silinecek_pp = ""
+            if pp_hash and pp_hash != "foto_yok":
+                try:
+                    kalan = conn.execute(
+                        "SELECT COUNT(*) FROM kullanicilar WHERE pp_hash=?", (pp_hash,)
+                    ).fetchone()[0]
+                    if int(kalan or 0) == 0:
+                        silinecek_pp = pp_hash
+                except sqlite3.Error:
+                    silinecek_pp = ""
+            silinecek_post: list[str] = []
+            for h in dict.fromkeys(image_hashler):
+                try:
+                    kalan = conn.execute(
+                        "SELECT COUNT(*) FROM postlar WHERE image_hash=?", (h,)
+                    ).fetchone()[0]
+                    if int(kalan or 0) == 0:
+                        silinecek_post.append(h)
+                except sqlite3.Error:
+                    continue
+    finally:
+        conn.close()
+    kok = yol.parent
+    if silinecek_pp:
+        hedef = kok / "pp_cache" / f"{silinecek_pp}.jpg"
+        try:
+            if hedef.exists():
+                hedef.unlink()
+                sayim["dosya"] += 1
+        except OSError:
+            pass
+    for h in silinecek_post:
+        hedef = kok / "post_cache" / f"{h}.jpg"
+        try:
+            if hedef.exists():
+                hedef.unlink()
+                sayim["dosya"] += 1
+        except OSError:
+            pass
+    return sayim
+
+
+def _hedef_db_yollari(tum_alanlar: bool) -> list[Path]:
+    if tum_alanlar:
+        yollar = [p for p in profil.veritabani_yollari() if p.exists()]
+    else:
+        yol = profil.db_yolu()
+        yollar = [yol] if yol.exists() else []
+    gorulen: set[Path] = set()
+    tekil: list[Path] = []
+    for yol in yollar:
+        try:
+            cozum = yol.resolve()
+        except OSError:
+            continue
+        if cozum in gorulen:
+            continue
+        gorulen.add(cozum)
+        tekil.append(yol)
+    return tekil
+
+
+def kisi_disa_aktar(username: str) -> dict[str, Any]:
+    """Aktif çalışma alanından tek kullanıcıya ait veriyi JSON-uyumlu sözlükle döner."""
+
+    temiz = _temiz_username(username)
+    if not temiz:
+        raise ValueError("username zorunludur.")
+    with _islem() as conn:
+        kullanici = _dict(
+            conn.execute("SELECT * FROM kullanicilar WHERE username=?", (temiz,)).fetchone()
+        )
+        postlar = _liste(
+            conn.execute("SELECT * FROM postlar WHERE username=?", (temiz,)).fetchall()
+        )
+        try:
+            tagged = _liste(
+                conn.execute(
+                    "SELECT * FROM tagged_postlar WHERE username=? OR tagger_username=?",
+                    (temiz, temiz),
+                ).fetchall()
+            )
+        except sqlite3.Error:
+            tagged = []
+        try:
+            ag = _liste(
+                conn.execute(
+                    "SELECT * FROM network WHERE username=? OR follows_username=?",
+                    (temiz, temiz),
+                ).fetchall()
+            )
+        except sqlite3.Error:
+            ag = []
+        try:
+            liker = _liste(
+                conn.execute("SELECT * FROM likerler WHERE username=?", (temiz,)).fetchall()
+            )
+        except sqlite3.Error:
+            liker = []
+        try:
+            yorum = _liste(
+                conn.execute("SELECT * FROM yorumcular WHERE username=?", (temiz,)).fetchall()
+            )
+        except sqlite3.Error:
+            yorum = []
+        try:
+            segment = _liste(
+                conn.execute("SELECT * FROM segmentler WHERE username=?", (temiz,)).fetchall()
+            )
+        except sqlite3.Error:
+            segment = []
+        try:
+            onbellek = _liste(
+                conn.execute("SELECT * FROM vlm_cache WHERE username=?", (temiz,)).fetchall()
+            )
+        except sqlite3.Error:
+            onbellek = []
+    return {
+        "username": temiz,
+        "bulundu": kullanici is not None,
+        "kullanici": kullanici or {},
+        "postlar": postlar,
+        "tagged_postlar": tagged,
+        "network": ag,
+        "likerler": liker,
+        "yorumcular": yorum,
+        "segmentler": segment,
+        "vlm_cache": onbellek,
+        "dis_aktarim_ts": utc_simdi(),
+    }
+
+
+def kisi_sil(username: str, tum_alanlar: bool = True) -> dict[str, Any]:
+    """Kullanıcıyı DB satırlarından ve önbellek görsellerinden siler (KVKK silme).
+
+    `tum_alanlar=True` ise kayıtlı tüm çalışma alanları + `_arsiv` taranır;
+    arşivleme veriyi silmez, bu fonksiyon kalıcı siler. Yedek alınmaz; önce
+    `kisi_disa_aktar` ile JSON alın.
+    """
+
+    temiz = _temiz_username(username)
+    if not temiz:
+        raise ValueError("username zorunludur.")
+    toplam: dict[str, int] = {
+        "kullanicilar": 0,
+        "postlar": 0,
+        "tagged_postlar": 0,
+        "network": 0,
+        "likerler": 0,
+        "yorumcular": 0,
+        "segmentler": 0,
+        "hedef_sayfalar": 0,
+        "vlm_cache": 0,
+        "api_kullanim": 0,
+        "log": 0,
+        "dosya": 0,
+    }
+    db_sayisi = 0
+    for yol in _hedef_db_yollari(tum_alanlar):
+        try:
+            sonuc = _tek_db_kisi_sil(yol, temiz)
+        except (sqlite3.Error, OSError):
+            continue
+        db_sayisi += 1
+        for k, v in sonuc.items():
+            toplam[k] = toplam.get(k, 0) + int(v or 0)
+    log_yaz("INFO", "kvkk", f"Kişi silindi: {temiz} ({db_sayisi} DB tarandı)")
+    return {"username": temiz, "db": db_sayisi, "satir": toplam}
+
+
+def eski_kayitlari_sil(gun: int | None = None) -> dict[str, Any]:
+    """`gun` günden eski kullanıcı kayıtlarını ve önbellek dosyalarını temizler.
+
+    `gun=None` ise `config.SAKLAMA_GUN` kullanılır; `0` sınırsız demektir ve
+    hiçbir şey silinmez. Arşiv DB'leri de dahildir.
+    """
+
+    limit = int(SAKLAMA_GUN if gun is None else gun)
+    if limit <= 0:
+        return {"gun": limit, "db": 0, "kullanici": 0, "satir": {}, "dosya": 0}
+    esik = datetime.now(timezone.utc) - timedelta(days=limit)
+    esik_iso = esik.isoformat()
+    esik_ts = esik.timestamp()
+    toplam_satir: dict[str, int] = {}
+    toplam_dosya = 0
+    eski_kullanici = 0
+    db_sayisi = 0
+    for yol in _hedef_db_yollari(True):
+        try:
+            conn = sqlite3.connect(yol, timeout=30)
+            conn.row_factory = sqlite3.Row
+        except sqlite3.Error:
+            continue
+        try:
+            try:
+                adaylar = [
+                    str(r["username"])
+                    for r in conn.execute(
+                        """
+                        SELECT username FROM kullanicilar
+                        WHERE COALESCE(guncelleme_ts, toplanma_ts, '') != ''
+                          AND COALESCE(guncelleme_ts, toplanma_ts) < ?
+                        """
+                    , (esik_iso,)).fetchall()
+                ]
+            except sqlite3.Error:
+                adaylar = []
+            for aday in adaylar:
+                try:
+                    sonuc = _tek_db_kisi_sil(yol, aday)
+                except (sqlite3.Error, OSError):
+                    continue
+                eski_kullanici += 1
+                for k, v in sonuc.items():
+                    if k == "dosya":
+                        toplam_dosya += int(v or 0)
+                    else:
+                        toplam_satir[k] = toplam_satir.get(k, 0) + int(v or 0)
+            with conn:
+                for tablo in ("log", "api_kullanim", "vlm_cache"):
+                    try:
+                        cur = conn.execute(f"DELETE FROM {tablo} WHERE ts < ?", (esik_iso,))
+                        toplam_satir[tablo] = toplam_satir.get(tablo, 0) + max(0, cur.rowcount or 0)
+                    except sqlite3.Error:
+                        continue
+        finally:
+            conn.close()
+        for klasor in ("pp_cache", "post_cache"):
+            dizin = yol.parent / klasor
+            if not dizin.is_dir():
+                continue
+            try:
+                for dosya in dizin.glob("*.jpg"):
+                    try:
+                        if dosya.stat().st_mtime < esik_ts:
+                            dosya.unlink()
+                            toplam_dosya += 1
+                    except OSError:
+                        continue
+            except OSError:
+                continue
+        db_sayisi += 1
+    log_yaz("INFO", "saklama", f"Eski kayıt temizliği: {eski_kullanici} kullanıcı ({limit} gün)")
+    return {"gun": limit, "db": db_sayisi, "kullanici": eski_kullanici, "satir": toplam_satir, "dosya": toplam_dosya}
 
 
 def db_yolu() -> Path:

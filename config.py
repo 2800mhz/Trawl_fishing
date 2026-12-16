@@ -197,3 +197,22 @@ KVKK_UYARISI = (
     "Bu araç kişisel veri toplar. KVKK kapsamındadır. "
     "Kullanım sorumluluğu kullanıcıya aittir."
 )
+# Veri saklama: gün cinsinden; 0 = sınırsız (silme yapılmaz).
+SAKLAMA_GUN = 90
+# Yurt dışı aktarım (KVKK m.9) ilk-kullanım onayı metni. Arayüz ve veritabanı
+# yerelde çalışır; profil fotoğrafı, post görselleri, caption ve bio VLM için
+# fal.ai/OpenRouter'a gönderilir.
+YURT_DISI_AKTARIM_METNI = (
+    "Arayüz ve veritabanı bu bilgisayarda yerelde çalışır. Ancak profil fotoğrafı, "
+    "post görselleri, caption ve bio metinleri analiz için fal.ai/OpenRouter "
+    "sunucularına gönderilir (yurt dışı aktarım, KVKK m.9). Devam etmek için onaylayın."
+)
+YURT_DISI_AKTARIM_METNI_EN = (
+    "The UI and database run locally on this machine. However, profile photos, "
+    "post images, captions and bio texts are sent to fal.ai/OpenRouter servers "
+    "for analysis (cross-border transfer, KVKK art.9). Confirm to continue."
+)
+# Dışa aktarımda varsayılan kapalı hassas alanlar (seçilerek eklenir).
+HASSAS_CSV_SEMT_ALANLARI: tuple[str, ...] = ("semt",)
+HASSAS_CSV_KISISEL_ALANLAR: tuple[str, ...] = ("vlm_kisisel_not", "derin_vlm_kisisel_not")
+HASSAS_CSV_ILISKI_ALANLARI: tuple[str, ...] = ("iliski_durumu", "iliski_kaniti")

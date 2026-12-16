@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 
 import db
+import config
 from config import KVKK_UYARISI
 from modules import network_intel, pipeline, profil, ui, vlm_analyzer
 
@@ -219,6 +220,61 @@ with st.expander(ui.t("Arşivdeki klasörler", "Archived folders"), expanded=Fal
             st.caption(f"`{yol.name}`")
     else:
         st.caption(ui.t("Henüz arşivlenmiş çalışma alanı yok.", "No archived workspaces yet."))
+    if arsivler:
+        arsiv_secim = st.selectbox(
+            ui.t("Kalıcı silinecek arşiv", "Archive to permanently delete"),
+            [y.name for y in arsivler],
+            key="arsiv_kalici_secim",
+        )
+        arsiv_sil_onay = st.checkbox(
+            ui.t(
+                f"'{arsiv_secim}' arşivini KALICI silmeyi onaylıyorum (geri alınamaz).",
+                f"I confirm PERMANENTLY deleting archive '{arsiv_secim}' (irreversible).",
+            ),
+            key="arsiv_kalici_onay",
+        )
+        if st.button(
+            ui.t("Arşivi kalıcı sil", "Permanently delete archive"),
+            disabled=not arsiv_sil_onay,
+            key="arsiv_kalici_sil",
+        ):
+            try:
+                profil.arsiv_kalici_sil(arsiv_secim)
+            except ValueError as exc:
+                st.error(ui.t(f"Silinemedi: {exc}", f"Could not delete: {exc}"))
+            else:
+                st.success(ui.t("Arşiv kalıcı silindi.", "Archive permanently deleted."))
+                st.rerun()
+
+st.divider()
+st.subheader(ui.t("Veri saklama & temizlik", "Retention & cleanup"))
+st.caption(
+    ui.t(
+        f"Varsayılan saklama: {int(config.SAKLAMA_GUN)} gün (0 = sınırsız). "
+        "Arşivler dahildir; arşivleme veriyi silmez.",
+        "Old records in all workspaces including archives are removed. Archiving does not delete data.",
+    )
+)
+saklama_gun = st.number_input(
+    ui.t("Saklama süresi (gün, 0 = sınırsız)", "Retention (days, 0 = unlimited)"),
+    min_value=0,
+    max_value=3650,
+    value=int(config.SAKLAMA_GUN),
+    key="saklama_gun",
+)
+if st.button(ui.t("Eski kayıtları temizle", "Clean old records"), key="saklama_temizle"):
+    try:
+        sonuc_temiz = db.eski_kayitlari_sil(int(saklama_gun))
+    except ValueError as exc:
+        st.error(ui.t(f"Temizlenemedi: {exc}", f"Could not clean: {exc}"))
+    else:
+        st.success(
+            ui.t(
+                f"Temizlendi: {sonuc_temiz['kullanici']} kullanıcı, {sonuc_temiz['dosya']} dosya ({sonuc_temiz['db']} DB).",
+                f"Cleaned: {sonuc_temiz['kullanici']} users, {sonuc_temiz['dosya']} files ({sonuc_temiz['db']} DBs).",
+            )
+        )
+        st.rerun()
 
 st.divider()
 st.info(

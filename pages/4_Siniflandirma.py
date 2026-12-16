@@ -233,25 +233,35 @@ hedef_liste = [
 ]
 
 if hedef_liste:
+    csv_hassas_semtl = st.checkbox("Hedef CSV'ye semt ekle", value=False, key="hedef_csv_semt")
+    csv_hassas_kisisel = st.checkbox("Hedef CSV'ye kişisel not ekle", value=False, key="hedef_csv_kisisel")
+    csv_hassas_iliski = st.checkbox("Hedef CSV'ye ilişki çıkarımı ekle", value=False, key="hedef_csv_iliski")
     csv_satirlari = []
     for k in hedef_liste:
-        csv_satirlari.append(
-            {
-                "username": k.get("username"),
-                "full_name": k.get("full_name"),
-                "hesap_tipi": k.get("hesap_tipi") or "belirsiz",
-                "gerceklik_skoru": k.get("gerceklik_skoru"),
-                "kriter_karar": k.get("kriter_karar"),
-                "kriter_skor": k.get("kriter_skor"),
-                "sehir": k.get("sehir"),
-                "okul": k.get("okul"),
-                "vlm_ilgi_alanlari": k.get("vlm_ilgi_alanlari"),
-                "is_private": k.get("is_private"),
-                "follow_status": k.get("follow_status") or "yok",
-                "bio": k.get("bio"),
-                "external_url": k.get("external_url"),
-            }
-        )
+        satir = {
+            "username": k.get("username"),
+            "full_name": k.get("full_name"),
+            "hesap_tipi": k.get("hesap_tipi") or "belirsiz",
+            "gerceklik_skoru": k.get("gerceklik_skoru"),
+            "kriter_karar": k.get("kriter_karar"),
+            "kriter_skor": k.get("kriter_skor"),
+            "sehir": k.get("sehir"),
+            "okul": k.get("okul"),
+            "vlm_ilgi_alanlari": k.get("vlm_ilgi_alanlari"),
+            "is_private": k.get("is_private"),
+            "follow_status": k.get("follow_status") or "yok",
+            "bio": k.get("bio"),
+            "external_url": k.get("external_url"),
+        }
+        if csv_hassas_semtl:
+            satir["semt"] = k.get("semt")
+        if csv_hassas_kisisel:
+            satir["vlm_kisisel_not"] = k.get("vlm_kisisel_not")
+            satir["derin_vlm_kisisel_not"] = k.get("derin_vlm_kisisel_not")
+        if csv_hassas_iliski:
+            satir["iliski_durumu"] = k.get("iliski_durumu")
+            satir["iliski_kaniti"] = k.get("iliski_kaniti")
+        csv_satirlari.append(satir)
     csv_veri = pd.DataFrame(csv_satirlari).to_csv(index=False).encode("utf-8-sig")
     st.download_button(
         f"Hedef Kitle CSV İndir ({len(hedef_liste)})",

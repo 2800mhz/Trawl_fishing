@@ -420,4 +420,34 @@ if st.button("Derin analizi yenile"):
     except Exception as exc:
         st.error(f"Derin analiz başarısız: {exc}")
 
+st.divider()
+
+# ------------------------------ 9. Kişi sil / dışa aktar (KVKK) ------------------------------
+st.subheader("9. Kişi Sil / Dışa Aktar (KVKK)")
+st.caption(
+    "Silme tüm çalışma alanları ve arşivlerde kalıcıdır (geri alınamaz). "
+    "Önce dışa aktar ile JSON alın."
+)
+try:
+    dis_aktarim = db.kisi_disa_aktar(username)
+    st.download_button(
+        "Kişi verisini JSON indir",
+        data=json.dumps(dis_aktarim, ensure_ascii=False, indent=2).encode("utf-8"),
+        file_name=f"kisi_{username}.json",
+        mime="application/json",
+    )
+except ValueError as exc:
+    st.error(f"Dışa aktarılamadı: {exc}")
+sil_onay = st.checkbox(
+    f"'{username}' kaydını TÜM alanlar + arşivlerden kalıcı silmeyi onaylıyorum.",
+    key=f"kisi_sil_onay_{username}",
+)
+if st.button("Kişiyi kalıcı sil", type="primary", disabled=not sil_onay):
+    try:
+        sonuc_sil = db.kisi_sil(username, tum_alanlar=True)
+        st.success(f"Silindi: {sonuc_sil['username']} ({sonuc_sil['db']} DB tarandı).")
+        st.rerun()
+    except ValueError as exc:
+        st.error(f"Silinemedi: {exc}")
+
 st.warning(KVKK_UYARISI)

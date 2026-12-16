@@ -349,6 +349,27 @@ def _dil_secici() -> None:
         st.rerun()
 
 
+def yurt_disi_onay_kutusu() -> bool:
+    """Yurt dışı aktarım (KVKK m.9) ilk-kullanım onayını `session_state` ile bir kez alır."""
+
+    from config import YURT_DISI_AKTARIM_METNI, YURT_DISI_AKTARIM_METNI_EN
+
+    if st.session_state.get("yurt_disi_onay"):
+        return True
+    st.warning(t(YURT_DISI_AKTARIM_METNI, YURT_DISI_AKTARIM_METNI_EN))
+    onay = st.checkbox(
+        t(
+            "Onaylıyorum: profil fotoğrafı, post görselleri, caption ve bio fal.ai/OpenRouter'a gönderilebilir.",
+            "I confirm: profile photos, post images, captions and bios may be sent to fal.ai/OpenRouter.",
+        ),
+        key="yurt_disi_onay_kutu",
+    )
+    if onay:
+        st.session_state["yurt_disi_onay"] = True
+        return True
+    return False
+
+
 def tema_uygula() -> None:
     """Temayı, aktif çalışma alanını ve dil seçicisini sayfaya uygular."""
 

@@ -165,6 +165,32 @@ def filtrele(veri: Any) -> Any:
     return _yinele(dict(veri), "kok")
 
 
+def csv_satiri_hassas_cikar(
+    satir: dict[str, Any],
+    *,
+    semt: bool = False,
+    kisisel: bool = False,
+    iliski: bool = False,
+) -> dict[str, Any]:
+    """Dışa aktarım satırından hassas alanları varsayılan kapalı tutar.
+
+    `semt`/`kisisel`/`iliski` True ise ilgili alanlar korunur, aksi halde
+    düşürülür. Eski dini/inanç anahtarları her durumda ayıklanır.
+    """
+
+    temiz = dict(satir)
+    if not semt:
+        for alan in config.HASSAS_CSV_SEMT_ALANLARI:
+            temiz.pop(alan, None)
+    if not kisisel:
+        for alan in config.HASSAS_CSV_KISISEL_ALANLAR:
+            temiz.pop(alan, None)
+    if not iliski:
+        for alan in config.HASSAS_CSV_ILISKI_ALANLARI:
+            temiz.pop(alan, None)
+    return miras_hassas_temizle(temiz)
+
+
 def miras_hassas_temizle(veri: Any) -> Any:
     """Eski kayıtlardaki dini/inanç anahtarlarını CSV/rapor çıktılarından ayıklar."""
 

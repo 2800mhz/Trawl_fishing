@@ -2,7 +2,7 @@
 
 # Trawl Fishing
 
-**Trawl Fishing** is a local, promptable **OSINT audience-discovery and profile intelligence workspace** built with Python, Streamlit, SQLite (WAL), and Vision-Language Models (fal.ai / OpenRouter).
+**Trawl Fishing** is a promptable **OSINT audience-discovery and profile intelligence workspace** built with Python, Streamlit, SQLite (WAL), and Vision-Language Models (fal.ai / OpenRouter). The UI and database run locally; profile photos, post images, captions and bios are sent to fal.ai/OpenRouter for analysis (cross-border transfer, KVKK art. 9, first-use confirmation required).
 
 Designed for community managers, researchers, agencies, and product builders, it discovers, verifies, and triages public social profiles according to **user-defined persona prompts and calibrated trust scales**—without automated following or spam.
 
