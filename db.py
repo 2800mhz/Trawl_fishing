@@ -1334,6 +1334,70 @@ def api_kullanim_detay() -> list[dict[str, Any]]:
         return _liste(conn.execute("SELECT * FROM api_kullanim ORDER BY ts DESC").fetchall())
 
 
+def kullanicilar_cinsiyet_toplu(usernames: list[str]) -> dict[str, str | None]:
+    """Verilen kullanıcıların `vlm_cinsiyet` değerlerini tek IN sorgusuyla döner."""
+
+    temiz = list(dict.fromkeys(_temiz_username(u) for u in usernames if _temiz_username(u)))
+    if not temiz:
+        return {}
+    sonuc: dict[str, str | None] = {}
+    with _islem() as conn:
+        for i in range(0, len(temiz), 900):
+            parca = temiz[i : i + 900]
+            placeholders = ",".join("?" for _ in parca)
+            rows = conn.execute(
+                f"SELECT username, vlm_cinsiyet FROM kullanicilar WHERE username IN ({placeholders})",
+                parca,
+            ).fetchall()
+            for r in rows:
+                sonuc[str(r["username"])] = r["vlm_cinsiyet"]
+    return sonuc
+
+
+def ortalama_token(islem_tipi: str, gun: int = 14) -> int | None:
+    """Aktif alanın `api_kullanim` logundan son N günlük ortalama input token'ı döner."""
+
+    pencere = max(1, int(gun))
+    with _islem() as conn:
+        row = conn.execute(
+            """
+            SELECT AVG(input_tokens) AS ort, COUNT(*) AS adet
+            FROM api_kullanim
+            WHERE islem_tipi=?
+              AND input_tokens > 0
+              AND datetime(ts) >= datetime('now', ?)
+            """,
+            (islem_tipi, f"-{pencere} days"),
+        ).fetchone()
+    if row is None or int(row["adet"] or 0) == 0 or row["ort"] is None:
+        return None
+    return int(round(float(row["ort"])))
+
+
+def pass_oranlari() -> dict[str, float]:
+    """Aktif alanda Pass 1 -> Pass 2 ve Pass 1 -> Pass 3 gözlenen geçiş oranlarını döner."""
+
+    with _islem() as conn:
+        row = conn.execute(
+            """
+            SELECT
+                SUM(CASE WHEN pass1_ts IS NOT NULL AND pass1_ts != '' THEN 1 ELSE 0 END) AS p1,
+                SUM(CASE WHEN pass2_ts IS NOT NULL AND pass2_ts != '' THEN 1 ELSE 0 END) AS p2,
+                SUM(CASE WHEN pass3_ts IS NOT NULL AND pass3_ts != '' THEN 1 ELSE 0 END) AS p3
+            FROM kullanicilar
+            """
+        ).fetchone()
+    p1 = int((row["p1"] if row else 0) or 0)
+    if p1 < 5:
+        return {"pass2_oran": 0.40, "pass3_oran": 0.10}
+    p2 = int((row["p2"] if row else 0) or 0)
+    p3 = int((row["p3"] if row else 0) or 0)
+    return {
+        "pass2_oran": round(min(1.0, p2 / p1), 3),
+        "pass3_oran": round(min(1.0, p3 / p1), 3),
+    }
+
+
 # ------------------------------ VLM cache ------------------------------
 
 

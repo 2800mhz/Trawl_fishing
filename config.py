@@ -178,6 +178,8 @@ TEMEL_POST_SAYISI = 12
 
 # Pass 3 girdisi üst sınırı (karakter); aşılırsa düşük öncelikli alanlar küçültülür.
 PASS3_GIRDI_LIMIT = 6500
+# True ise Pass 3 ikinci yorum çağrısına PP + ilk 3 post görseli de verilir.
+PASS3_GORSELLI = False
 
 # Pipeline
 DISCOVERY_POST_SAYISI = 5

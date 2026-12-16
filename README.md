@@ -28,9 +28,10 @@ Designed for community managers, researchers, agencies, and product builders, it
 - **3-Pass Architecture:**
   - **Pass 1:** Fast pre-classification on profile picture + bio + display name.
   - **Pass 2:** Multi-modal review including up to 3 post images and captions for uncertain/mid-confidence profiles.
-  - **Pass 3:** Expert Detective pass synthesizing all signals for conflicted cases (`uzman_onay=1`).
-- **Cross-Modal Conflict Matrix:** Detects confidence-weighted mismatches across name, PP, and posts (`celiski_skoru >= 0.30` → automatically flagged `belirsiz`); signals below `CELISKI_MIN_GUVEN` (`0.55`) or non-independent signals (weight halved) are discounted, while bio/network remain informational.
-- **Quality Modes & Budget Estimator:** Choose `Fast`, `Balanced`, or `Deep` mode with upfront daily token-budget estimation.
+  - **Pass 3:** Second-opinion text synthesis of all collected signals for conflicted cases (no new visual input by default; set `config.PASS3_GORSELLI=True` to also attach PP + up to 3 post images). Sets `uzman_onay=1` (also set to `1` when manually labeled in the Review Queue).
+- **Gender Conflict Matrix:** Detects confidence-weighted mismatches across **gender labels** (`isim`, `pp`, `postlar`; `celiski_skoru >= 0.30` → automatically flagged `belirsiz` while preserving the raw label in `vlm_cinsiyet_ham`); signals below `CELISKI_MIN_GUVEN` (`0.55`) or non-independent signals (weight halved) are discounted, while bio/network remain informational.
+- **Quality Modes & Budget Estimator:** Choose `Fast`, `Balanced`, or `Deep` mode; `butce_tahmini()` estimates token cost from recent 14-day workspace `api_kullanim` averages (`db.ortalama_token`) and observed Pass 2/3 transition rates (falling back to fixed defaults when no logs exist).
+- **Thresholded Confidence & Empirical Quality:** Displayed confidence buckets (`Yüksek`/`Orta`/`Düşük`/`Belirsiz`) are threshold-based; empirical accuracy and Expected Calibration Error (ECE) are computed in the Quality tab once Ground Truth labels are recorded.
 - **Schema hardening:** Free-form model age ranges are normalized into the configured buckets and common gender synonyms are mapped before validation, so a single formatting drift no longer discards an otherwise valid analysis.
 
 ### 4. Deep Bio Entity Extraction & Criteria Triage (`modules/bio_parser.py`, `modules/bio_intel.py`)
@@ -59,8 +60,7 @@ Designed for community managers, researchers, agencies, and product builders, it
 
 ### 8. Batch Maintenance & VLM Backfill
 - **Safe bulk updates:** creates an SQLite backup before writes; field-level upserts preserve existing non-empty values and bulk operations are idempotent.
-- **Full data-quality pass:** re-parses every stored bio with the current city/school/interest parser, refreshes the 7-layer location fusion for all profiles, and backfills only the VLM analyses that are actually missing (resumable, budget-checked before each call).
-- **Latest maintenance snapshot:** `1,877` bios re-parsed with zero invalid JSON, city coverage `457 → 525` profiles, location fusion refreshed for `2,868` profiles, and VLM analyses `1,740 → 2,270` at roughly `753k` input tokens (well below the 2M/day cap). The remaining `598` bot-prefiltered rows have no bio or profile picture, so no VLM call is spent on them.
+- **Full data-quality pass:** re-parses every stored bio with the current city/school/interest parser, refreshes the 7-layer location fusion for all profiles, and backfills only the VLM analyses that are actually missing (resumable, budget-checked before each call). See [CHANGELOG.md](CHANGELOG.md) for historical maintenance metrics.
 
 ### 9. Isolated Workspaces (Profiles)
 - Run multiple independent research tracks—for example `Profil 1` (existing general data), `Profil 2` (food pages), and `Profil 3` (tech pages)—without data bleed.

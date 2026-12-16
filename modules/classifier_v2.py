@@ -18,7 +18,6 @@ from config import (
     YASAKLI_CIKARIM_PROMPT,
 )
 from modules import (
-    bio_intel,
     bio_parser,
     guvenlik_filtre,
     ig_throttle,
@@ -108,18 +107,47 @@ def _guven_float(deger: Any) -> float:
 
 
 def butce_tahmini(kullanici_sayisi: int, mod: str = "dengeli") -> dict[str, Any]:
-    """Seçilen kalite moduna göre tahmini token ve günlük bütçe yüzdesini döner."""
+    """Seçilen kalite moduna göre tahmini token ve günlük bütçe yüzdesini döner.
+
+    Aktif alanın `api_kullanim` logunda son 14 güne ait veri varsa ortalama token
+    ve gözlenen Pass 2/3 geçiş oranları kullanılır; veri yoksa sabitler fallback'tir.
+    """
 
     n = max(0, int(kullanici_sayisi))
-    if mod == "hizli":
-        birim = 1500
-    elif mod == "derin":
-        birim = 5000
+    ort_p1 = db.ortalama_token("temel", gun=14)
+    if ort_p1 is None:
+        ort_p1 = db.ortalama_token("pass1", gun=14)
+    ort_p2 = db.ortalama_token("pass2", gun=14)
+    ort_p3 = db.ortalama_token("pass3", gun=14)
+
+    if ort_p1 is None and ort_p2 is None and ort_p3 is None:
+        birim = 1500 if mod == "hizli" else (5000 if mod == "derin" else 3500)
+        kaynak = "varsayilan"
     else:
-        birim = 3500
+        p1_birim = ort_p1 if ort_p1 is not None else 1500
+        p2_birim = ort_p2 if ort_p2 is not None else 3500
+        p3_birim = ort_p3 if ort_p3 is not None else 5000
+        oranlar = db.pass_oranlari()
+        p2_oran = oranlar["pass2_oran"]
+        p3_oran = oranlar["pass3_oran"]
+        if mod == "hizli":
+            birim = p1_birim
+        elif mod == "derin":
+            birim = int(round(p1_birim + p2_oran * p2_birim + p3_oran * p3_birim))
+        else:
+            birim = int(round(p1_birim + p2_oran * p2_birim))
+        kaynak = "log_ortalamasi"
+
     toplam = n * birim
     yuzde = round((toplam / max(1, GUNLUK_TOKEN_LIMIT)) * 100, 1)
-    return {"mod": mod, "kullanici": n, "tahmini_token": toplam, "gunluk_yuzde": yuzde}
+    return {
+        "mod": mod,
+        "kullanici": n,
+        "birim_token": birim,
+        "tahmini_token": toplam,
+        "gunluk_yuzde": yuzde,
+        "kaynak": kaynak,
+    }
 
 
 def _sinyaller_topla(kullanici: dict[str, Any], post_cinsiyet: str = "belirsiz", post_guven: float = 0.0) -> dict[str, dict[str, Any]]:
@@ -129,15 +157,17 @@ def _sinyaller_topla(kullanici: dict[str, Any], post_cinsiyet: str = "belirsiz",
         pp_cinsiyet = kullanici["vlm_cinsiyet_ham"]
     pp_guven = float(kullanici.get("vlm_cinsiyet_guven") or 0.0)
 
-    # Network cinsiyet oranı (lokal DB'de sınıflandırılmış takiplerden)
+    # Network cinsiyet oranı (tek toplu IN sorgusuyla)
     net_cins = "belirsiz"
     net_guven = 0.0
     following = db.network_listele(kullanici["username"], "following")
+    takip_isimleri = [n.get("follows_username") or "" for n in following[:50] if n.get("follows_username")]
+    cinsiyet_haritasi = db.kullanicilar_cinsiyet_toplu(takip_isimleri)
     c_sayac = {"kadin": 0, "erkek": 0}
-    for n in following[:50]:
-        u = db.kullanici_al(n.get("follows_username") or "")
-        if u and u.get("vlm_cinsiyet") in c_sayac:
-            c_sayac[u["vlm_cinsiyet"]] += 1
+    for uname in takip_isimleri:
+        cins = cinsiyet_haritasi.get(vlm_analyzer._temiz_username(uname))
+        if cins in c_sayac:
+            c_sayac[cins] += 1
     toplam_net = c_sayac["kadin"] + c_sayac["erkek"]
     if toplam_net >= 5:
         if c_sayac["kadin"] / toplam_net >= 0.70:
@@ -626,17 +656,35 @@ def pass3_uzman_analiz(client: Any | None, username: str, model: str | None = No
     }
 
     secili_model = model or FAL_MODEL_KALITE
+    image_urls: list[str] = []
+    if getattr(config, "PASS3_GORSELLI", False):
+        if kullanici.get("pp_url"):
+            pp_res = vlm_analyzer._pp_indir(kullanici["pp_url"], kullanici.get("pp_hash"))
+            if pp_res:
+                try:
+                    image_urls.append(vlm_analyzer._data_uri(pp_res[0], size=(512, 512)))
+                except Exception:
+                    pass
+        for p in db.son_postlar(temiz_user, 3)[:3]:
+            if p.get("image_url"):
+                p_path = vlm_analyzer._post_indir(p["image_url"])
+                if p_path:
+                    try:
+                        image_urls.append(vlm_analyzer._data_uri(p_path, size=(512, 512)))
+                    except Exception:
+                        pass
+
     user_prompt = f"Çelişkili profilin tüm sinyalleri:\n{_pass3_girdi_metni(tum_sinyaller)}"
     pass3_sistem = pass3_system_sablonu()
     etkin_sistem = vlm_analyzer.sistem_promptu_etkin(pass3_sistem)
-    tahmini = vlm_analyzer._token_tahmin(f"{etkin_sistem}\n{user_prompt}", 0)
+    tahmini = vlm_analyzer._token_tahmin(f"{etkin_sistem}\n{user_prompt}", len(image_urls))
     vlm_analyzer._butce_kontrol(tahmini)
 
     res = vlm_analyzer._fal_cagri_hesapli(
         secili_model,
         etkin_sistem,
         user_prompt,
-        [],
+        image_urls,
         max_tokens=700,
         username=temiz_user,
         islem_tipi="pass3",
