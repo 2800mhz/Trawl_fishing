@@ -448,6 +448,9 @@ s2.metric("Pass 2", saglik["pass2"])
 s3.metric("Pass 3 Uzman", saglik["pass3"])
 s4.metric("Çelişkili", f"{saglik['celiskili_sayisi']} (%{saglik['celiski_orani']*100:.1f})")
 s5.metric("Ground Truth", saglik["ground_truth_sayisi"])
-st.caption(f"Bot Şüphesi: {saglik['bot_sayisi']} · İnceleme Kuyruğu: {saglik['inceleme_kuyrugu']}")
+st.caption(
+    f"Bot Şüphesi: {saglik['bot_sayisi']} · Boş Profil: {saglik['bos_profil_sayisi']} · "
+    f"İnceleme Kuyruğu: {saglik['inceleme_kuyrugu']}"
+)
 
 st.warning(KVKK_UYARISI)

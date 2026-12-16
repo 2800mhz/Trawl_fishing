@@ -11,9 +11,40 @@ import db
 from modules import bio_parser
 
 KRIPTO_SPAM_RE = re.compile(
-    r"\b(crypto|btc|eth|usdt|forex|trading|airdrop|giveaway|dm for promo|promo|onlyfans|18\+|yatırım|kazanç)\b",
+    r"\b(crypto|kripto|btc|eth|usdt|forex|trading|airdrop|giveaway|dm for promo|promo|onlyfans|18\+|yatırım|kazanç)\b",
     re.IGNORECASE,
 )
+
+_META_ZORUNLU_ALANLAR = ("full_name", "bio", "pp_url")
+
+_KATEGORILER = ("davranissal", "gorsel", "dilsel", "isim")
+
+
+def profil_meta_cekildi(kullanici: dict[str, Any]) -> bool:
+    """Profil meta bilgisinin başarıyla çekilip çekilmediğini belirler.
+
+    `_kullanici_meta_al` sonucunda `meta_cekildi` açıkça bulunur. DB satırından
+    okunan kayıtlarda temel meta alanları (isim, bio, PP) doluysa meta çekilmiş
+    kabul edilir; bu alanların NULL olması bilinmeyen veri demektir.
+    """
+
+    if "meta_cekildi" in kullanici:
+        return bool(kullanici.get("meta_cekildi"))
+    return all(kullanici.get(alan) is not None for alan in _META_ZORUNLU_ALANLAR)
+
+
+def _rastgele_rakam_sayisi(metin: str) -> int:
+    """Yıl (1881-2030) ve plaka (01-81) benzeri sayıları hariç tutar."""
+
+    toplam = 0
+    for eslesme in re.finditer(r"\d+", metin):
+        parca = eslesme.group(0)
+        if len(parca) == 4 and 1881 <= int(parca) <= 2030:
+            continue
+        if len(parca) <= 2 and 1 <= int(parca) <= 81:
+            continue
+        toplam += len(parca)
+    return toplam
 
 
 def guven_etiketi(skor: float) -> str:
@@ -34,37 +65,53 @@ def bot_skoru_hesapla(
     postlar: list[dict[str, Any]] | None = None,
     pp_tipi: str | None = None,
     stok_foto_ipucu: bool = False,
+    meta_cekildi: bool | None = None,
 ) -> dict[str, Any]:
-    """Davranışsal, görsel, dilsel ve isim sinyallerinden çoklu bot skoru üretir."""
+    """Davranışsal, görsel, dilsel ve isim sinyallerinden çoklu bot skoru üretir.
 
-    skor = 0.0
+    Bilinmeyen veri kanıt sayılmaz: `postlar=None` az-post kuralını atlar,
+    `pp_tipi` bilinmiyorsa şekil kuralları puan eklemez, boş `pp_url` yalnızca
+    meta verisi çekildiyse değerlendirilir. Tek kategori yüksek puan alsa bile
+    `bot_supheli` için en az iki kategoride pozitif puan gerekir.
+    """
+
+    kategori: dict[str, float] = {ad: 0.0 for ad in _KATEGORILER}
     nedenler: list[str] = []
 
-    takipci = int(kullanici.get("follower_count") or 0)
-    takip = int(kullanici.get("following_count") or 0)
-    hesap_yasi = int(kullanici.get("hesap_yasi_tahmini") or 0)
     bio = (kullanici.get("bio") or "").strip()
     full_name = (kullanici.get("full_name") or "").strip()
-    pp_tip = pp_tipi or kullanici.get("pp_tipi") or "belirsiz"
-    post_sayisi = len(postlar) if postlar is not None else 0
+    pp_tip = pp_tipi if pp_tipi is not None else (kullanici.get("pp_tipi") or "belirsiz")
+    pp_url_var = bool(str(kullanici.get("pp_url") or "").strip())
+    meta_biliniyor = profil_meta_cekildi(kullanici) if meta_cekildi is None else bool(meta_cekildi)
 
-    # 1. Davranışsal
-    if takipci < 50 and takip > 500:
-        skor += 0.30
-        nedenler.append("Follow-back bot paterni (takipçi < 50, takip > 500)")
-    if postlar is not None and post_sayisi < 3 and hesap_yasi > 180 and not kullanici.get("is_private"):
-        skor += 0.20
-        nedenler.append("Eski ama çok az postlu hesap")
+    # 1. Davranışsal (yalnızca bilinen metrikler)
+    takipci_ham = kullanici.get("follower_count")
+    takip_ham = kullanici.get("following_count")
+    if takipci_ham is not None and takip_ham is not None:
+        takipci = int(takipci_ham or 0)
+        takip = int(takip_ham or 0)
+        if takipci < 50 and takip > 500:
+            kategori["davranissal"] += 0.30
+            nedenler.append("Follow-back bot paterni (takipçi < 50, takip > 500)")
+    if postlar is not None:
+        hesap_yasi = int(kullanici.get("hesap_yasi_tahmini") or 0)
+        if len(postlar) < 3 and hesap_yasi > 180 and not kullanici.get("is_private"):
+            kategori["davranissal"] += 0.20
+            nedenler.append("Eski ama çok az postlu hesap")
 
-    # 2. Görsel
-    if pp_tip == "bos_varsayilan" or not (kullanici.get("pp_url") or "").strip():
-        skor += 0.25
+    # 2. Görsel: varsayılan/boş PP ile "isim+bio+PP yok" çift sayılmaz.
+    bos_pp_bilinen = pp_tip == "bos_varsayilan" or (meta_biliniyor and not pp_url_var)
+    if not full_name and not bio and pp_tip == "bos_varsayilan":
+        kategori["gorsel"] += 0.40
+        nedenler.append("İsim, bio ve PP sinyali yok")
+    elif bos_pp_bilinen:
+        kategori["gorsel"] += 0.25
         nedenler.append("Varsayılan/boş profil fotoğrafı")
     elif pp_tip in ("nesne_manzara", "cizim_anime"):
-        skor += 0.10
+        kategori["gorsel"] += 0.10
         nedenler.append(f"Profil fotoğrafında yüz yok ({pp_tip})")
     if stok_foto_ipucu:
-        skor += 0.30
+        kategori["gorsel"] += 0.30
         nedenler.append("Stok fotoğraf şüphesi")
 
     # 3. Dilsel
@@ -72,32 +119,51 @@ def bot_skoru_hesapla(
         harf_sayisi = sum(ch.isalnum() for ch in bio)
         anlamsiz_oran = 1.0 - (harf_sayisi / max(1, len(bio.replace(" ", ""))))
         if len(bio) >= 8 and harf_sayisi == 0:
-            skor += 0.15
+            kategori["dilsel"] += 0.15
             nedenler.append("Bio sadece emoji/sembol")
         elif len(bio) >= 12 and anlamsiz_oran > 0.45:
-            skor += 0.20
+            kategori["dilsel"] += 0.20
             nedenler.append("Bio'da yüksek sembol/anlamsız karakter oranı")
         if KRIPTO_SPAM_RE.search(bio):
-            skor += 0.40
+            kategori["dilsel"] += 0.40
             nedenler.append("Kripto/promo/spam anahtar kelimesi")
 
     # 4. İsim
     if full_name:
-        rakam_sayisi = sum(ch.isdigit() for ch in full_name)
+        rakam_sayisi = _rastgele_rakam_sayisi(full_name)
         if rakam_sayisi >= 4 or (len(full_name) >= 6 and rakam_sayisi / len(full_name) > 0.4):
-            skor += 0.30
+            kategori["isim"] += 0.30
             nedenler.append("İsimde rastgele sayı/karakter yoğunluğu")
-    if not full_name and not bio and pp_tip in ("bos_varsayilan", "belirsiz"):
-        skor += 0.40
-        nedenler.append("İsim, bio ve PP sinyali yok")
 
-    skor = round(min(1.0, skor), 3)
-    etiket = "bot_supheli" if skor >= 0.60 else ("belirsiz_bot" if skor >= 0.30 else "gercek_kisi")
+    toplam = round(min(1.0, sum(kategori.values())), 3)
+    pozitif_kategori = sum(1 for deger in kategori.values() if deger > 0)
+    if toplam >= 0.60 and pozitif_kategori < 2:
+        toplam = 0.59
+
+    bos_profil = bool(
+        not full_name
+        and not bio
+        and bos_pp_bilinen
+        and kategori["davranissal"] == 0
+        and kategori["dilsel"] == 0
+        and not stok_foto_ipucu
+    )
+
+    if bos_profil:
+        etiket = "bos_profil"
+    elif toplam >= 0.60 and pozitif_kategori >= 2:
+        etiket = "bot_supheli"
+    elif toplam >= 0.30:
+        etiket = "belirsiz_bot"
+    else:
+        etiket = "gercek_kisi"
 
     return {
-        "bot_skoru": skor,
+        "bot_skoru": toplam,
         "bot_etiket": etiket,
         "nedenler": nedenler,
+        "kategori_puanlari": {ad: round(deger, 3) for ad, deger in kategori.items()},
+        "bos_profil": bos_profil,
     }
 
 
@@ -134,7 +200,13 @@ def sinyal_saglik_ozeti() -> dict[str, Any]:
     kullanicilar = db.kullanici_listele()
     siniflandirilan = [k for k in kullanicilar if k.get("vlm_ts") or k.get("pass1_ts")]
     celiskili = [k for k in siniflandirilan if float(k.get("celiski_skoru") or 0) > 0.30]
-    botlar = [k for k in siniflandirilan if float(k.get("bot_skoru") or 0) >= 0.60 or k.get("hesap_tipi") == "bot_supheli"]
+    bos_profiller = [k for k in siniflandirilan if k.get("hesap_tipi") == "bos_profil"]
+    botlar = [
+        k
+        for k in siniflandirilan
+        if k.get("hesap_tipi") != "bos_profil"
+        and (float(k.get("bot_skoru") or 0) >= 0.60 or k.get("hesap_tipi") == "bot_supheli")
+    ]
     pass1 = sum(1 for k in kullanicilar if k.get("pass1_ts"))
     pass2 = sum(1 for k in kullanicilar if k.get("pass2_ts"))
     pass3 = sum(1 for k in kullanicilar if k.get("pass3_ts"))
@@ -146,6 +218,7 @@ def sinyal_saglik_ozeti() -> dict[str, Any]:
         "celiskili_sayisi": len(celiskili),
         "celiski_orani": round(len(celiskili) / max(1, len(siniflandirilan)), 3),
         "bot_sayisi": len(botlar),
+        "bos_profil_sayisi": len(bos_profiller),
         "pass1": pass1,
         "pass2": pass2,
         "pass3": pass3,

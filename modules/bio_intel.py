@@ -267,7 +267,7 @@ def kalibre_et(
         nedenler.append("Yüksek takip / düşük takipçi ve boş bio (bot/spam şüphesi)")
 
     # 2. Cinsiyet güveni kalibrasyonu
-    if hesap_tipi in ("isletme_marka", "tema_sayfasi", "bot_supheli"):
+    if hesap_tipi in ("isletme_marka", "tema_sayfasi", "bot_supheli", "bos_profil"):
         cinsiyet = "belirsiz"
         cinsiyet_guven = min(cinsiyet_guven, 0.25)
         nedenler.append("Bireysel kişi hesabı olmadığı için cinsiyet belirsiz tutuldu")

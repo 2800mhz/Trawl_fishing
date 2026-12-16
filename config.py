@@ -71,7 +71,7 @@ ZORUNLU_SEMA_EKI = (
     "Yanıt yalnızca geçerli bir JSON nesnesi olsun. Hesap tipi alanı içeren her yanıtta "
     "`hesap_tipi_guven` alanı 0.0-1.0 arasında sayı olarak bulunmalıdır. "
     "`hesap_tipi` şu değerlerden biri olmalıdır: gercek_kisi, isletme_marka, tema_sayfasi, "
-    "bot_supheli, belirsiz. `cinsiyet` alanı kadin, erkek veya belirsiz; `yas_araligi` alanı "
+    "bot_supheli, bos_profil, belirsiz. `cinsiyet` alanı kadin, erkek veya belirsiz; `yas_araligi` alanı "
     "18-24, 25-30, 31-40, 40+ veya belirsiz olmalıdır. Bilgi yoksa alanı belirsiz veya 0.0 yap; uydurma."
 )
 

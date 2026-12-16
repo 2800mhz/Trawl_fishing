@@ -71,7 +71,7 @@ else:
                     f1, f2 = st.columns(2)
                     sec_tip = f1.selectbox(
                         "Doğru Hesap Tipi",
-                        ["gercek_kisi", "isletme_marka", "tema_sayfasi", "bot_supheli", "belirsiz"],
+                        ["gercek_kisi", "isletme_marka", "tema_sayfasi", "bot_supheli", "bos_profil", "belirsiz"],
                         index=0,
                     )
                     sec_etiket = f2.selectbox(

@@ -175,7 +175,7 @@ siniflandirilanlar = [k for k in tum_kullanicilar if k.get("vlm_ts")]
 filtre_col1, filtre_col2, filtre_col3, filtre_col4, filtre_col5 = st.columns(5)
 hesap_secim = filtre_col1.multiselect(
     "Hesap tipi",
-    ["gercek_kisi", "isletme_marka", "tema_sayfasi", "bot_supheli", "belirsiz"],
+    ["gercek_kisi", "isletme_marka", "tema_sayfasi", "bot_supheli", "bos_profil", "belirsiz"],
     default=[],
 )
 cinsiyet_secim = filtre_col2.multiselect("Cinsiyet", ["kadin", "erkek", "belirsiz"], default=[])

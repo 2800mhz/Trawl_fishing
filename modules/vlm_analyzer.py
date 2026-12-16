@@ -20,7 +20,7 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 import db
-from modules import bio_intel, bio_parser, ig_throttle, profil
+from modules import bio_intel, bio_parser, ig_throttle, profil, quality
 from config import (
     FAL_KEY_ENV,
     FAL_MODEL_DEFAULT,
@@ -55,7 +55,7 @@ ZORUNLU KURALLAR:
 
 JSON şeması:
 {
-  "hesap_tipi": "gercek_kisi | isletme_marka | tema_sayfasi | bot_supheli | belirsiz",
+  "hesap_tipi": "gercek_kisi | isletme_marka | tema_sayfasi | bot_supheli | bos_profil | belirsiz",
   "hesap_tipi_guven": 0.0,
   "pp_tipi": "tek_kisi_yuz | grup | nesne_manzara | logo_metin | cizim_anime | bos_varsayilan | belirsiz",
   "gerceklik_skoru": 0.0,
@@ -143,7 +143,9 @@ def _yas_araligi_duzelt(deger: Any) -> Any:
 class VLMOutput(BaseModel):
     """Temel VLM çıktısı."""
 
-    hesap_tipi: Literal["gercek_kisi", "isletme_marka", "tema_sayfasi", "bot_supheli", "belirsiz"] = "belirsiz"
+    hesap_tipi: Literal[
+        "gercek_kisi", "isletme_marka", "tema_sayfasi", "bot_supheli", "bos_profil", "belirsiz"
+    ] = "belirsiz"
     hesap_tipi_guven: float = Field(default=0.0, ge=0, le=1)
     pp_tipi: Literal["tek_kisi_yuz", "grup", "nesne_manzara", "logo_metin", "cizim_anime", "bos_varsayilan", "belirsiz"] = "belirsiz"
     gerceklik_skoru: float = Field(default=0.5, ge=0, le=1)
@@ -983,10 +985,12 @@ def _temiz_username(username: str) -> str:
 
 def _kullanici_meta_al(client: Any | None, username: str) -> dict[str, Any]:
     kullanici = db.kullanici_al(username) or {}
-    if kullanici:
-        return kullanici
+    if kullanici and quality.profil_meta_cekildi(kullanici):
+        return {**kullanici, "meta_cekildi": True}
     if client is None:
-        return {"username": username}
+        if kullanici:
+            return {**kullanici, "meta_cekildi": False}
+        return {"username": username, "meta_cekildi": False}
     try:
         info = ig_throttle.ig_cagri(client.user_info_by_username, username)
         meta = {
@@ -996,15 +1000,22 @@ def _kullanici_meta_al(client: Any | None, username: str) -> dict[str, Any]:
             "pp_url": str(getattr(info, "profile_pic_url", "") or ""),
             "is_private": int(bool(getattr(info, "is_private", False))),
             "is_verified": int(bool(getattr(info, "is_verified", False))),
+            "is_business": int(bool(getattr(info, "is_business", False))),
+            "business_category": str(getattr(info, "business_category", "") or ""),
+            "follower_count": int(getattr(info, "follower_count", 0) or 0),
+            "following_count": int(getattr(info, "following_count", 0) or 0),
+            "external_url": str(getattr(info, "external_url", "") or ""),
             "follow_status": "yok",
         }
         db.kullanici_upsert(meta)
-        return db.kullanici_al(username) or meta
+        return {**(db.kullanici_al(username) or meta), "meta_cekildi": True}
     except ig_throttle.IGDurduruldu:
         raise
     except Exception as exc:
         db.log_yaz("HATA", "vlm", f"Kullanıcı meta bilgisi alınamadı: {username} - {exc}")
-        return {"username": username}
+        if kullanici:
+            return {**kullanici, "meta_cekildi": False}
+        return {"username": username, "meta_cekildi": False}
 
 
 def _liste_json_yaz(deger: list[str]) -> str:
@@ -1661,7 +1672,7 @@ def yerel_kriter_ayikla(kriter: str, kullanicilar: list[dict[str, Any]]) -> list
 
         # 1. Hesap tipi
         hesap_tipi = u.get("hesap_tipi") or "belirsiz"
-        if sadece_gercek and hesap_tipi in ("isletme_marka", "tema_sayfasi", "bot_supheli"):
+        if sadece_gercek and hesap_tipi in ("isletme_marka", "tema_sayfasi", "bot_supheli", "bos_profil"):
             elendi = True
             nedenler.append(f"Gerçek kişi değil ({hesap_tipi})")
 

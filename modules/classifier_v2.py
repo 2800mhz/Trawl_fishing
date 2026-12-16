@@ -21,7 +21,7 @@ Her sinyali AYRI değerlendir, sonra sentezle:
 
 Sadece geçerli JSON döndür:
 {
-  "hesap_tipi": "gercek_kisi | isletme_marka | tema_sayfasi | bot_supheli | belirsiz",
+  "hesap_tipi": "gercek_kisi | isletme_marka | tema_sayfasi | bot_supheli | bos_profil | belirsiz",
   "hesap_tipi_guven": 0.0,
   "cinsiyet": "kadin | erkek | belirsiz",
   "cinsiyet_guven": 0.0,
@@ -55,7 +55,7 @@ Kurallar:
 
 Sadece geçerli JSON döndür:
 {
-  "hesap_tipi": "gercek_kisi | isletme_marka | tema_sayfasi | bot_supheli | belirsiz",
+  "hesap_tipi": "gercek_kisi | isletme_marka | tema_sayfasi | bot_supheli | bos_profil | belirsiz",
   "hesap_tipi_guven": 0.0,
   "cinsiyet": "kadin | erkek | belirsiz",
   "cinsiyet_guven": 0.0,
@@ -120,15 +120,42 @@ def _sinyaller_topla(kullanici: dict[str, Any], post_cinsiyet: str = "belirsiz",
 
 
 def pass1_analiz(client: Any | None, username: str, model: str | None = None) -> dict[str, Any]:
-    """PASS 1: Önce bot skoru kontrolü (>=0.6 ise VLM harcamadan dur), değilse hızlı ön sınıflandırma."""
+    """PASS 1: Önce bot/boş profil ön elemesi (VLM harcamadan), değilse hızlı sınıflandırma."""
 
     temiz_user = vlm_analyzer._temiz_username(username)
     kullanici = vlm_analyzer._kullanici_meta_al(client, temiz_user)
-    postlar = db.tum_postlar(temiz_user, limit=20)
+    meta_cekildi = quality.profil_meta_cekildi(kullanici)
 
-    # Kural 4: Bot skoru >= 0.6 ise VLM'e para harcama, bot etiketle
-    bot_bilgi = quality.bot_skoru_hesapla(kullanici, postlar=postlar)
-    if bot_bilgi["bot_skoru"] >= 0.60:
+    # Ön elemede gönderiler bu hesap için bilinmiyor: postlar=None (unknown ≠ kanıt).
+    bot_bilgi = quality.bot_skoru_hesapla(kullanici, postlar=None, meta_cekildi=meta_cekildi)
+    if bot_bilgi.get("bot_etiket") == "bos_profil":
+        now = db.utc_simdi()
+        db.kullanici_upsert(
+            {
+                "username": temiz_user,
+                "hesap_tipi": "bos_profil",
+                "hesap_tipi_guven": 0.0,
+                "gerceklik_skoru": 0.0,
+                "vlm_cinsiyet": "belirsiz",
+                "vlm_cinsiyet_guven": 0.0,
+                "bot_skoru": bot_bilgi["bot_skoru"],
+                "bot_alt_sinyaller": json.dumps(bot_bilgi, ensure_ascii=False),
+                "siniflandirma_gerekcesi": "Ön eleme boş profil: "
+                + ("; ".join(bot_bilgi["nedenler"]) or "profil bilgisi yok"),
+                "pass1_ts": now,
+                "vlm_ts": now,
+                "on_eleme": 1,
+            }
+        )
+        location_engine.analiz_et(temiz_user, kaydet=True)
+        return {
+            "username": temiz_user,
+            "pass": 1,
+            "hesap_tipi": "bos_profil",
+            "erken_bos_profil_cikis": True,
+            **bot_bilgi,
+        }
+    if bot_bilgi.get("bot_etiket") == "bot_supheli":
         now = db.utc_simdi()
         db.kullanici_upsert(
             {
@@ -143,14 +170,26 @@ def pass1_analiz(client: Any | None, username: str, model: str | None = None) ->
                 "siniflandirma_gerekcesi": "Ön eleme bot tespiti: " + "; ".join(bot_bilgi["nedenler"]),
                 "pass1_ts": now,
                 "vlm_ts": now,
+                "on_eleme": 1,
             }
         )
         location_engine.analiz_et(temiz_user, kaydet=True)
-        return {"username": temiz_user, "pass": 1, "erken_bot_cikis": True, **bot_bilgi}
+        return {
+            "username": temiz_user,
+            "pass": 1,
+            "hesap_tipi": "bot_supheli",
+            "erken_bot_cikis": True,
+            **bot_bilgi,
+        }
 
     sonuc = vlm_analyzer.temel_analiz(client, temiz_user, model=model, force=False) or {}
     guncel_k = db.kullanici_al(temiz_user) or kullanici
-    bot_bilgi = quality.bot_skoru_hesapla(guncel_k, postlar=postlar, pp_tipi=guncel_k.get("pp_tipi"))
+    bot_bilgi = quality.bot_skoru_hesapla(
+        guncel_k,
+        postlar=None,
+        pp_tipi=guncel_k.get("pp_tipi"),
+        meta_cekildi=meta_cekildi or quality.profil_meta_cekildi(guncel_k),
+    )
     sinyaller = _sinyaller_topla(guncel_k)
     celiski = quality.celiski_matrisi_hesapla(sinyaller)
 
@@ -173,6 +212,7 @@ def pass1_analiz(client: Any | None, username: str, model: str | None = None) ->
         "celiski_notu": celiski["celiski_notu"],
         "bot_skoru": bot_bilgi["bot_skoru"],
         "bot_alt_sinyaller": json.dumps(bot_bilgi, ensure_ascii=False),
+        "on_eleme": 0,
     }
     if celiski["celiski_var"]:
         guncelleme["vlm_cinsiyet"] = "belirsiz"
@@ -207,9 +247,9 @@ def pass2_analiz(client: Any | None, username: str, model: str | None = None) ->
 
     temiz_user = vlm_analyzer._temiz_username(username)
     kullanici = db.kullanici_al(temiz_user) or vlm_analyzer._kullanici_meta_al(client, temiz_user)
-    postlar = db.son_postlar(temiz_user, 3)
+    postlar: list[dict[str, Any]] | None = db.son_postlar(temiz_user, 3)
 
-    # Eğer post yoksa ve açık hesapsa hafif fallback
+    # Eğer post yoksa ve açık hesapsa hafif fallback; aksi halde post durumu bilinmiyordur.
     if not postlar and client is not None and not kullanici.get("is_private"):
         try:
             uid = ig_throttle.ig_cagri(client.user_id_from_username, temiz_user)
@@ -232,6 +272,10 @@ def pass2_analiz(client: Any | None, username: str, model: str | None = None) ->
                 postlar = []
             else:
                 raise
+    elif not postlar:
+        postlar = None
+
+    etkin_postlar = postlar or []
 
     image_urls: list[str] = []
     if kullanici.get("pp_url"):
@@ -241,7 +285,7 @@ def pass2_analiz(client: Any | None, username: str, model: str | None = None) ->
                 image_urls.append(vlm_analyzer._data_uri(pp_res[0], size=(512, 512)))
             except Exception:
                 pass
-    for p in postlar[:3]:
+    for p in etkin_postlar[:3]:
         if p.get("image_url"):
             p_path = vlm_analyzer._post_indir(p["image_url"])
             if p_path:
@@ -250,7 +294,7 @@ def pass2_analiz(client: Any | None, username: str, model: str | None = None) ->
                 except Exception:
                     pass
 
-    captions_str = "\n".join(f"{i}. {(p.get('caption') or '')[:350]}" for i, p in enumerate(postlar[:3], 1)) or "Post/caption yok."
+    captions_str = "\n".join(f"{i}. {(p.get('caption') or '')[:350]}" for i, p in enumerate(etkin_postlar[:3], 1)) or "Post/caption yok."
     persona = vlm_analyzer.persona_ayari_al()
     user_prompt = (
         f"Aktif Persona Kriteri: {persona['prompt']}\n"
@@ -285,6 +329,7 @@ def pass2_analiz(client: Any | None, username: str, model: str | None = None) ->
         postlar=postlar,
         pp_tipi=kullanici.get("pp_tipi"),
         stok_foto_ipucu=bool(veri.get("stok_foto_suphesi")),
+        meta_cekildi=quality.profil_meta_cekildi(kullanici),
     )
 
     final_cins = str(veri.get("cinsiyet") or "belirsiz")
@@ -589,7 +634,7 @@ def toplu_siniflandir_v2(
         if db.bugun_token_toplam_global() >= GUNLUK_TOKEN_LIMIT:
             return {"atlandi": "butce"}
         r1 = pass1_analiz(client, uname, model=model)
-        if r1.get("erken_bot_cikis"):
+        if r1.get("erken_bot_cikis") or r1.get("erken_bos_profil_cikis"):
             return r1
         if mod == "hizli":
             return r1
@@ -598,6 +643,8 @@ def toplu_siniflandir_v2(
         hesap_tipi_guven = _guven_float(r1.get("hesap_tipi_guven"))
         cinsiyet_guven = _guven_float(r1.get("guven"))
         celiski = _guven_float(r1.get("celiski_skoru"))
+        if hesap_tipi == "bos_profil":
+            return r1
         if hesap_tipi in ("isletme_marka", "tema_sayfasi", "bot_supheli") and hesap_tipi_guven >= 0.80:
             return r1
         if hesap_tipi == "gercek_kisi" and cinsiyet_guven >= 0.85 and celiski <= 0.30:
