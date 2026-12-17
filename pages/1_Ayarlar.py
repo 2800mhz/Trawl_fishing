@@ -46,23 +46,59 @@ def _hata_mesaji(hata_tipi: str, hata: str) -> str:
 
 
 st.subheader(ui.t("Instagram girişi", "Instagram Login"))
-with st.form("ig_giris_formu", clear_on_submit=False):
-    kullanici_adi = st.text_input("Instagram kullanıcı adı", placeholder="ornek_kullanici")
-    sifre = st.text_input("Şifre", type="password")
-    dogrulama_kodu = st.text_input("2FA / doğrulama kodu (varsa)", placeholder="123456")
-    giris_butonu = st.form_submit_button("Giriş yap")
+giris_tab1, giris_tab2 = st.tabs([
+    ui.t("Kullanıcı adı / Şifre", "Username / Password"),
+    ui.t("Session ID (Cookie) ile Giriş", "Login with Session ID (Cookie)"),
+])
 
-if giris_butonu:
-    with st.spinner("Giriş yapılıyor..."):
-        sonuc = ig_client.giris_yap(kullanici_adi, sifre, dogrulama_kodu or None)
-    if sonuc:
-        st.success("Instagram girişi başarılı. Session kaydedildi.")
-    else:
-        durum = ig_client.oturum_durumu()
-        st.error(
-            ui.t("Giriş yapılamadı. ", "Login failed. ")
-            + _hata_mesaji(str(durum.get("hata_tipi") or ""), str(durum.get("hata") or ""))
+with giris_tab1:
+    with st.form("ig_giris_formu", clear_on_submit=False):
+        kullanici_adi = st.text_input("Instagram kullanıcı adı", placeholder="ornek_kullanici")
+        sifre = st.text_input("Şifre", type="password")
+        dogrulama_kodu = st.text_input("2FA / doğrulama kodu (varsa)", placeholder="123456")
+        giris_butonu = st.form_submit_button("Giriş yap")
+
+    if giris_butonu:
+        with st.spinner("Giriş yapılıyor..."):
+            sonuc = ig_client.giris_yap(kullanici_adi, sifre, dogrulama_kodu or None)
+        if sonuc:
+            st.success("Instagram girişi başarılı. Session kaydedildi.")
+            st.rerun()
+        else:
+            durum = ig_client.oturum_durumu()
+            err_msg = _hata_mesaji(str(durum.get("hata_tipi") or ""), str(durum.get("hata") or ""))
+            st.error(ui.t("Giriş yapılamadı. ", "Login failed. ") + err_msg)
+            if "out of date" in err_msg.lower():
+                st.info(
+                    ui.t(
+                        "Instagram eski uygulama sürümü hatası verdiyse yan sekmeden **Session ID (Cookie) ile Giriş** yöntemini kullanabilirsiniz.",
+                        "If Instagram rejects the app version as out of date, use the **Login with Session ID (Cookie)** tab.",
+                    )
+                )
+
+with giris_tab2:
+    st.caption(
+        ui.t(
+            "Tarayıcıda instagram.com'a giriş yaptıktan sonra F12 → Application → Cookies → `sessionid` değerini kopyalayıp yapıştırın.",
+            "Log in to instagram.com in your browser, then copy the `sessionid` cookie from DevTools → Application → Cookies.",
         )
+    )
+    with st.form("ig_sessionid_formu", clear_on_submit=True):
+        sessionid_girdi = st.text_input("Instagram sessionid", type="password", placeholder="1234567890%3A...")
+        sid_butonu = st.form_submit_button(ui.t("Session ID ile Bağlan", "Connect with Session ID"))
+
+    if sid_butonu:
+        with st.spinner("Session ID doğrulanıyor..."):
+            sonuc_sid = ig_client.sessionid_ile_giris(sessionid_girdi)
+        if sonuc_sid:
+            st.success("Session ID ile giriş başarılı. Session kaydedildi.")
+            st.rerun()
+        else:
+            durum = ig_client.oturum_durumu()
+            st.error(
+                ui.t("Session ID doğrulanamadı. ", "Session ID validation failed. ")
+                + _hata_mesaji(str(durum.get("hata_tipi") or ""), str(durum.get("hata") or ""))
+            )
 
 st.subheader(ui.t("Session durumu", "Session status"))
 durum = ig_client.oturum_durumu()

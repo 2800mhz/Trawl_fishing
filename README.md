@@ -2,6 +2,9 @@
 
 # Trawl Fishing
 
+> **Current release: `v3.0.0` — Session Resilience** ([CHANGELOG.md](CHANGELOG.md))
+> Cookie-based Instagram login, self-healing `login_required` handling, single-message network errors, and a sidebar version stamp.
+
 **Trawl Fishing** is a promptable **OSINT audience-discovery and profile intelligence workspace** built with Python, Streamlit, SQLite (WAL), and Vision-Language Models (fal.ai / OpenRouter). The UI and database run locally; profile photos, post images, captions and bios are sent to fal.ai/OpenRouter for analysis (cross-border transfer, KVKK art. 9, first-use confirmation required).
 
 Designed for community managers, researchers, agencies, and product builders, it discovers, verifies, and triages public social profiles according to **user-defined persona prompts and calibrated trust scales**—without automated following or spam.
@@ -57,6 +60,8 @@ Designed for community managers, researchers, agencies, and product builders, it
 - Network-level charts, filters, top-member tables, CSV export, and a **DUR** control for the background enrichment worker.
 - **Rate limits:** member pagination sleeps `3–6s` between pages; bio enrichment is capped at `1000` profiles/day (`config.py`: `AG_AG_LIMIT_MAX`, `AG_PAGE_SIZE`, `AG_GUNLUK_PROFIL_LIMIT`, `AG_PROFIL_SLEEP`, `AG_PARALEL_SAYISI`, `AG_PARTI_BOYUTU`, `NETWORK_SLEEP`). On a `429`/`feedback_required` response the worker stops instead of hammering the API.
 - **Profile resolution fallback:** if Instagram returns `429`/`400 feedback_required` for `usernameinfo` or GraphQL, the module resolves the account via private user search + `users/{uid}/info/`; member `ig_pk` values are stored so bio enrichment can fetch profiles directly by ID.
+- **Session self-healing (v3.0):** `login_required` is classified separately from rate limits (`ig_throttle.oturum_hatasi_mi`), so it never latches the circuit breaker for good — the next request is allowed through and a successful response closes it automatically. Rate-limit trips (429 / `feedback_required` / throttled / `challenge_required`) still latch and still stop the run. When a session error does occur, `ag_cek` reloads the session from disk (`ig_client.oturum_yenile`) and retries that direction once (`config.IG_OTURUM_YENI_DENE`); if it still fails, `network_intel.OturumGerekli` produces **one** actionable message instead of the raw `LoginRequired: login_required`.
+- **Quiet status UI:** progress lines accumulate inside the status box — collapsed when the collection succeeds, `state="error"` when it fails — so a failed run no longer renders three overlapping messages.
 
 ### 8. Batch Maintenance & VLM Backfill
 - **Safe bulk updates:** creates an SQLite backup before writes; field-level upserts preserve existing non-empty values and bulk operations are idempotent.
@@ -67,8 +72,15 @@ Designed for community managers, researchers, agencies, and product builders, it
 - Each workspace owns its **SQLite database, target pages, likers, network data, prompts, persona settings, VLM cache, logs, and image/research caches**.
 - Select the active workspace from the sidebar; the whole UI, collection pipeline, analysis queues, charts, and network jobs follow that workspace. Background jobs keep writing to the workspace they were started in even if you switch views.
 - Existing data is preserved exactly as **Profil 1** (`data/`). New workspaces live under `data/profiller/profil_N/`. Archiving moves a workspace to `data/profiller/_arsiv/` instead of deleting it; `Profil 1` cannot be archived.
-- The **2,000,000 input-token/day** fal.ai budget is shared across all workspaces, while per-workspace token usage remains visible in the dashboard and charts.
+- The **5,000,000 input-token/day** fal.ai budget is shared across all workspaces, while per-workspace token usage remains visible in the dashboard and charts.
 - New workspaces can optionally copy the active workspace's prompts and persona settings as a starting point; after creation the copies are fully independent.
+
+### 10. Instagram Login & Session Resilience (`ig_client.py`, `pages/1_Ayarlar.py`)
+- **Two login methods on the Settings page:** classic **Username / Password (with 2FA)** and **Session ID (cookie)** — the fallback for when Instagram rejects the client with *"Your version of Instagram is out of date."* The failure message links directly to the cookie tab.
+- **Cookie flow:** copy `sessionid` from DevTools → Application → Cookies. The pasted value is URL-decoded and quote-stripped, validated with `get_timeline_feed()`, and only then written to `sessions/session.json` (permissions `0600`).
+- **Verified session loading:** `session_yukle()` caches the client, re-validates it every `SESSION_DOGRULAMA_ARALIK_DK` (30 min) and applies a `SESSION_BASARISIZ_COOLDOWN_SN` (60 s) cooldown after a failure instead of hammering Instagram.
+- **Global throttle + circuit breaker:** every Instagram call passes through `ig_throttle.ig_cagri` (`IG_MIN_ARALIK_SN=3.0` ±40% jitter, serialized across threads). Rate limits open a hard breaker (reset from **Settings**); session errors self-heal — see capability #7.
+- **Secrets stay local:** `sessions/session.json`, `.env`, `data/app.db*`, and every workspace directory are git-ignored.
 
 ---
 
@@ -96,6 +108,27 @@ streamlit run app.py
 
 On first start, the existing `data/app.db` and `data/prompts.yaml` are registered as **Profil 1** without modification. Create additional workspaces from the **Workspaces** page or the sidebar; each one gets a fresh database under `data/profiller/`.
 
+### Instagram login
+
+Open **Settings → Instagram Login** and pick one of the two tabs:
+
+| Method | When to use |
+|---|---|
+| **Username / Password (2FA)** | Normal sign-in; works when Instagram accepts the client version. |
+| **Session ID (Cookie)** | When login fails with *"Your version of Instagram is out of date"* or you prefer not to store a password. Copy `sessionid` from DevTools → Application → Cookies. |
+
+Both flows validate the session with `get_timeline_feed()` before `sessions/session.json` is written.
+
+---
+
+## Testing
+
+```bash
+pytest tests -q
+```
+
+The suite (151 tests) covers the global throttle/circuit breaker — rate-limit trips latch and stop the run, while `login_required` trips self-heal — network-collection recovery after a session error, account-type routing and traceability, quality/conflict metrics, prohibited-inference filters, and workspace cleanup. Tests never touch the real Instagram API.
+
 ---
 
 ## Project Structure
@@ -103,7 +136,9 @@ On first start, the existing `data/app.db` and `data/prompts.yaml` are registere
 | Path | Description |
 |---|---|
 | `app.py` | Home dashboard, workflow overview, and live metrics |
+| `ig_client.py` | Instagram login (password/2FA + Session ID cookie), session cache, verification, and `oturum_yenile()` recovery |
 | `db.py` | SQLite (WAL) schema, idempotent migrations, and query helpers |
+| `modules/ig_throttle.py` | Process-global request throttle, circuit breaker, and session-vs-rate-limit classification |
 | `modules/ui.py` | Brutalist slate-blue theme, workspace selector, Plotly styling, and TR/EN i18n switcher |
 | `modules/profil.py` | Workspace registry, active-workspace context, isolation paths, and create/rename/archive operations |
 | `modules/discovery_v2.py` | Smart post scoring, co-occurrence, commenters, and unique-user limits |
@@ -112,7 +147,8 @@ On first start, the existing `data/app.db` and `data/prompts.yaml` are registere
 | `modules/interpreter.py` | 5-layer profile narrative with observation/speculation separation |
 | `modules/quality.py` | Multi-signal bot scoring, conflict matrix, and signal health |
 | `modules/bio_parser.py` & `bio_intel.py` | Bio entity extraction, 81-province city matching, DuckDuckGo research, and confidence calibration |
-| `modules/network_intel.py` | Followers/following collection, bio enrichment, and network-level aggregation |
+| `modules/network_intel.py` | Followers/following collection with session self-healing, bio enrichment, and network-level aggregation |
 | `modules/vlm_analyzer.py` | fal.ai / OpenRouter VLM client, token budgeting, schema repair, persona prompts, and reports |
 | `pages/0_Profiller.py` .. `10_Ag_Analizi.py` | Multi-page Streamlit interface (workspaces, prompts, collection, analysis, network) |
+| `tests/` | pytest suite (151 tests): throttle/circuit breaker, network recovery, routing, quality, security, cleanup |
 | `data/profiller/` | Workspace registry and isolated per-workspace data directories (git-ignored) |

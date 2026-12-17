@@ -19,6 +19,7 @@ from config import (
     AG_PARTI_BOYUTU,
     AG_PARALEL_SAYISI,
     AG_PROFIL_SLEEP,
+    IG_OTURUM_YENI_DENE,
     NETWORK_SLEEP,
 )
 from modules import bio_parser, ig_throttle, profil
@@ -103,6 +104,38 @@ def _oran_siniri_mi(exc: Exception) -> bool:
         return True
     yanit = getattr(exc, "response", None)
     return getattr(yanit, "status_code", None) in {400, 429}
+
+
+class OturumGerekli(PermissionError):
+    """`login_required` sonrası da düzeltilemeyen oturum hatası; sayfa çevirebilir."""
+
+
+def _hata_metni(exc: BaseException) -> str:
+    """Kullanıcıya gösterilecek, anlaşılır hata metnine çevirir."""
+
+    if ig_throttle.oturum_hatasi_mi(exc):
+        return (
+            "Instagram oturumu bu istek için geçersiz görünüyor (login_required); "
+            "otomatik yeniden deneme de başarısız oldu."
+        )
+    return str(exc)
+
+
+def _oturum_mesaji_mi(mesaj: Any) -> bool:
+    """Bir hata metninin oturum kaynaklı olup olmadığını söyler."""
+
+    return "login_required" in str(mesaj or "").lower()
+
+
+def _oturum_yenile() -> Any | None:
+    """Session'ı diskten yeniden yükler; sağlıklıysa taze client, değilse None döner."""
+
+    try:
+        import ig_client
+
+        return ig_client.oturum_yenile()
+    except Exception:  # noqa: BLE001 - yenileme hatası orijinal hatayı ezmemeli
+        return None
 
 
 def _user_list(users: Any) -> list[Any]:
@@ -333,9 +366,9 @@ def _uyeleri_sayfala(
                 parca, cursor = ig_throttle.ig_cagri(
                     client.user_following_v1_chunk, str(uid), max_amount=istek, max_id=cursor
                 )
-        except ig_throttle.IGDurduruldu:
-            raise
         except Exception as exc:
+            if isinstance(exc, ig_throttle.IGDurduruldu) and not ig_throttle.oturum_hatasi_mi(exc):
+                raise  # oran sınırı: devre kesici açık, çekim burada durur
             if not toplanan:
                 # Bazı hesaplarda mobil endpoint kapalıdır; üst seviye metot GQL'e düşer.
                 try:
@@ -349,8 +382,13 @@ def _uyeleri_sayfala(
                             toplanan[kayit["username"]] = kayit
                     return list(toplanan.values())[:limit], None, True
                 except Exception as yedek_exc:
-                    return [], str(yedek_exc), False
-            return list(toplanan.values())[:limit], str(exc), False
+                    if (
+                        isinstance(yedek_exc, ig_throttle.IGDurduruldu)
+                        and not ig_throttle.oturum_hatasi_mi(yedek_exc)
+                    ):
+                        raise
+                    return [], _hata_metni(yedek_exc), False
+            return list(toplanan.values())[:limit], _hata_metni(exc), False
 
         for uye in parca:
             kayit = _uye_kaydi(uye)
@@ -413,6 +451,20 @@ def ag_cek(
         uyeler, hata, tamamlandi = _uyeleri_sayfala(
             client, uid, tur, etkin_limit, username, ilerleme_cb
         )
+        if hata and _oturum_mesaji_mi(hata) and IG_OTURUM_YENI_DENE:
+            # login_required çoğu zaman geçicidir: session tazelenir ve bir kez daha denenir.
+            _emit(
+                ilerleme_cb,
+                "Oturum sorunu algılandı; oturum yenilenip bu yön için tekrar deneniyor...",
+            )
+            yeni_client = _oturum_yenile()
+            if yeni_client is not None:
+                client = yeni_client
+                uyeler, hata, tamamlandi = _uyeleri_sayfala(
+                    client, uid, tur, etkin_limit, username, ilerleme_cb
+                )
+            else:
+                _emit(ilerleme_cb, "Oturum yenilenemedi.")
         if tamamlandi:
             db.network_degistir(username, tur, [u["username"] for u in uyeler])
         elif uyeler:
@@ -429,6 +481,9 @@ def ag_cek(
             sonuc["hatalar"].append(mesaj)
             db.log_yaz("HATA", "ag_cek", mesaj)
             _emit(ilerleme_cb, mesaj)
+            if _oturum_mesaji_mi(hata) and not (sonuc["follower"] or sonuc["following"]):
+                # Tek net mesaj: sayfada üç ayrı uyarı yığmak yerine bir açıklama göster.
+                raise OturumGerekli(str(hata))
         else:
             _emit(ilerleme_cb, f"{username}: {len(uyeler)} {etiket} kaydedildi.")
             db.log_yaz("INFO", "ag_cek", f"{username}: {tur}={len(uyeler)}")

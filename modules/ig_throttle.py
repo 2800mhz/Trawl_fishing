@@ -100,6 +100,24 @@ def _devre_kesici_hatasi_mi(exc: BaseException) -> bool:
     )
 
 
+def oturum_hatasi_mi(exc: BaseException) -> bool:
+    """Hatanın oturum (login_required) kaynaklı olup olmadığını söyler.
+
+    Oturum hataları oran sınırı gibi kalıcı bir devre kesici açmaz; sorun
+    geçiciyse sonraki istek kendiliğinden düzelir, kalıcıysa session yenilenir.
+    """
+
+    if type(exc).__name__ in {"LoginRequired", "ClientLoginRequired"}:
+        return True
+    return "login_required" in str(exc).lower()
+
+
+def neden_oturum_mu(neden: str | None) -> bool:
+    """Devre kesici nedeninin oturum kaynaklı olduğunu söyler."""
+
+    return "login_required" in str(neden or "").lower()
+
+
 def ig_cagri(
     fn: Callable[..., _T],
     *args: Any,
@@ -110,8 +128,10 @@ def ig_cagri(
 
     durum = _durum_al(session_yolu)
     with durum.kilit:
-        if durum.dur_bayragi.is_set():
+        if durum.dur_bayragi.is_set() and not neden_oturum_mu(durum.dur_nedeni):
             raise IGDurduruldu(durum.dur_nedeni or "Instagram devre kesicisi aktif.")
+        # Oturum kaynaklı kilit kalıcı değildir: çağrıya izin verilir, başarılı
+        # bir istek devre kesiciyi kendiliğinden kapatır.
 
         min_aralik = float(getattr(config, "IG_MIN_ARALIK_SN", 3.0) or 3.0)
         hedef_aralik = min_aralik * random.uniform(0.6, 1.4)
@@ -123,17 +143,32 @@ def ig_cagri(
 
         durum.son_istek_ts = time.monotonic()
         try:
-            return fn(*args, **kwargs)
+            sonuc = fn(*args, **kwargs)
         except BaseException as exc:
             if _devre_kesici_hatasi_mi(exc):
-                durum.dur_nedeni = f"{type(exc).__name__}: {exc}"
+                yeni_neden = f"{type(exc).__name__}: {exc}"
+                tekrar = durum.dur_bayragi.is_set() and durum.dur_nedeni == yeni_neden
+                durum.dur_nedeni = yeni_neden
                 durum.dur_bayragi.set()
-                try:
-                    db.log_yaz("UYARI", "ig_throttle", f"IG devre kesicisi tetiklendi: {durum.dur_nedeni}")
-                except sqlite3.Error as log_exc:
-                    print(f"Log yazılamadı: {log_exc}")
-                raise IGDurduruldu(durum.dur_nedeni) from exc
+                if not tekrar:  # aynı neden tekrarlanıyorsa log şişirmeyiz
+                    try:
+                        db.log_yaz("UYARI", "ig_throttle", f"IG devre kesicisi tetiklendi: {yeni_neden}")
+                    except sqlite3.Error as log_exc:
+                        print(f"Log yazılamadı: {log_exc}")
+                raise IGDurduruldu(yeni_neden) from exc
             raise
+        if durum.dur_bayragi.is_set() and neden_oturum_mu(durum.dur_nedeni):
+            durum.dur_bayragi.clear()
+            durum.dur_nedeni = ""
+            try:
+                db.log_yaz(
+                    "INFO",
+                    "ig_throttle",
+                    "Oturum kaynaklı devre kesici, başarılı istekle otomatik kapandı.",
+                )
+            except sqlite3.Error as log_exc:
+                print(f"Log yazılamadı: {log_exc}")
+        return sonuc
 
 
 def sifirla(session_yolu: str | Path | None = None) -> None:

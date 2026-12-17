@@ -7,6 +7,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import config
 import db
@@ -207,12 +208,86 @@ def giris_yap(username: str, password: str, dogrulama_kodu: str | None = None) -
         return None
 
 
+def sessionid_ile_giris(sessionid: str) -> Any | None:
+    """Tarayıcıdan alınan `sessionid` çerezi ile giriş yapar ve session kaydeder."""
+
+    global _CLIENT, _SON_HATA, _SON_HATA_TIPI, _SON_KONTROL
+    _SON_KONTROL = _zaman()
+    _SON_HATA = ""
+    _SON_HATA_TIPI = ""
+    anahtar = _anahtar(SESSION_FILE)
+
+    temiz_sid = unquote((sessionid or "").strip().strip('"').strip("'"))
+    if not temiz_sid:
+        _SON_HATA = "Session ID boş olamaz."
+        _SON_HATA_TIPI = "SESSION_YOK"
+        db.log_yaz("HATA", "ig_client", _SON_HATA)
+        return None
+
+    try:
+        cl = _client_sinifi()()
+        cl.login_by_sessionid(temiz_sid)
+        cl.get_timeline_feed()
+        SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
+        cl.dump_settings(str(SESSION_FILE))
+        _izin_kisitla(SESSION_FILE)
+
+        _CLIENTLER[anahtar] = cl
+        _SON_DOGRULAMA_TS[anahtar] = time.monotonic()
+        _BASARISIZ_COOLDOWN_TS.pop(anahtar, None)
+        _CLIENT = cl
+        kullanici = getattr(cl, "username", "") or "sessionid"
+        db.log_yaz("INFO", "ig_client", f"Session ID ile giriş başarılı: {kullanici}")
+        return cl
+    except Exception as exc:  # noqa: BLE001 - instagrapi hata sınıfları geniş
+        _CLIENTLER.pop(anahtar, None)
+        _CLIENT = None
+        if SESSION_FILE.exists():
+            try:
+                SESSION_FILE.unlink()
+            except OSError:
+                pass
+        _hata_kaydet("Session ID ile giriş yapılamadı", exc)
+        return None
+
+
 def client_al() -> Any:
     """Cache'li client döner. Önce session_yukle, yoksa hata."""
 
     cl = session_yukle()
     if cl is None:
         raise RuntimeError(_SON_HATA or "Instagram session'ı yok. Önce giriş yapın.")
+    return cl
+
+
+def oturum_yenile() -> Any | None:
+    """Önbellekteki client'ı düşürüp session'ı diskten yeniden doğrular.
+
+    `login_required` sonrası çağrılır; session sağlıklıysa taze bir client döner ve
+    oturum kaynaklı devre kesici kapanır, değilse `None` döner (neden `_SON_HATA`).
+    """
+
+    global _CLIENT, _SON_HATA, _SON_HATA_TIPI
+    anahtar = _anahtar(SESSION_FILE)
+    _CLIENTLER.pop(anahtar, None)
+    _SON_DOGRULAMA_TS.pop(anahtar, None)
+    _BASARISIZ_COOLDOWN_TS.pop(anahtar, None)
+    _SON_HATA = ""
+    _SON_HATA_TIPI = ""
+    _CLIENT = None
+
+    cl = session_yukle()
+    if cl is None:
+        return None
+
+    try:
+        from modules import ig_throttle
+
+        durum = ig_throttle.durum()
+        if durum.get("durduruldu") and ig_throttle.neden_oturum_mu(durum.get("neden")):
+            ig_throttle.sifirla()
+    except Exception:  # noqa: BLE001 - devre kesici temizliği asla ana hatayı maskeler
+        pass
     return cl
 
 

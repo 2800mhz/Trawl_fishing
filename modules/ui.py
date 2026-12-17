@@ -7,7 +7,7 @@ from typing import Any
 
 import streamlit as st
 
-from config import CONFIG_OVERRIDES_PATH
+from config import CONFIG_OVERRIDES_PATH, SURUM, SURUM_AD
 from modules import profil
 
 PALET = {
@@ -384,6 +384,7 @@ def tema_uygula() -> None:
     profil.aktif_yap(pid)
     _profil_secici(pid)
     _dil_secici()
+    st.sidebar.caption(f"Trawl Fishing · v{SURUM} — {SURUM_AD}")
 
 
 def plotly_tema(fig: Any) -> Any:

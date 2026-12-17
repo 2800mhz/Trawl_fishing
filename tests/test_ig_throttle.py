@@ -67,3 +67,35 @@ def test_circuit_breaker_stops_on_429(monkeypatch, tmp_path):
 
     ig_throttle.sifirla(sess)
     assert ig_throttle.durum(sess)["durduruldu"] is False
+
+
+class _MockLoginRequired(Exception):
+    def __init__(self) -> None:
+        super().__init__("login_required")
+
+
+def test_oturum_hatasi_kalici_kilitlemez(monkeypatch, tmp_path):
+    """login_required devre kesiciyi kalıcı açmaz; başarılı istek kendiliğinden kapatır."""
+
+    sess = tmp_path / "sess_login.json"
+    ig_throttle.sifirla(sess)
+    monkeypatch.setattr(config, "IG_MIN_ARALIK_SN", 0.0)
+    monkeypatch.setattr(ig_throttle.db, "log_yaz", lambda *a, **kw: None)
+
+    def basarisiz():
+        raise _MockLoginRequired()
+
+    with pytest.raises(ig_throttle.IGDurduruldu):
+        ig_throttle.ig_cagri(basarisiz, session_yolu=sess)
+    assert ig_throttle.durum(sess)["durduruldu"] is True
+
+    # Oturum kaynaklı kilit açıktır: çağrı client'a ulaşır ve başarılı olunca kapanır
+    assert ig_throttle.ig_cagri(lambda: "ok", session_yolu=sess) == "ok"
+    assert ig_throttle.durum(sess)["durduruldu"] is False
+
+    assert ig_throttle.oturum_hatasi_mi(
+        ig_throttle.IGDurduruldu("LoginRequired: login_required")
+    )
+    assert not ig_throttle.oturum_hatasi_mi(
+        ig_throttle.IGDurduruldu("_Mock429: 429 Too Many Requests")
+    )

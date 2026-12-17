@@ -22,6 +22,10 @@ SESSION_DIR = BASE_DIR / "sessions"
 CONFIG_OVERRIDES_PATH = DATA_DIR / "config_overrides.json"
 SESSION_FILE = SESSION_DIR / "session.json"
 
+# Sürüm kodu — yeni sürüm çıkarken CHANGELOG.md başlığıyla birlikte güncellenir.
+SURUM = "3.0.0"
+SURUM_AD = "Session Resilience"
+
 # Profil (çalışma alanı) yolları `modules/profil.py` tarafından dinamik çözülür.
 # Profil 1 mevcut `data/` dizinini kullanır; yeni profiller `data/profiller/` altındadır.
 
@@ -38,7 +42,7 @@ FAL_RETRY_SAYISI = 3
 FAL_RETRY_SLEEP = (2, 4, 8, 16)
 
 # Bütçe
-GUNLUK_TOKEN_LIMIT = 2_000_000  # input token
+GUNLUK_TOKEN_LIMIT = 5_000_000  # input token
 VLM_CACHE_SAAT = 24  # aynı username / içerik için cache süresi
 
 # Instagram oran sınırları (hardcoded sleep kullanılmaz)
@@ -49,6 +53,9 @@ NETWORK_SLEEP = (3, 6)
 IG_MIN_ARALIK_SN = 3.0
 SESSION_DOGRULAMA_ARALIK_DK = 30
 SESSION_BASARISIZ_COOLDOWN_SN = 60
+# login_required (oturum) hatalarında otomatik toparlanma: session yeniden yüklenip
+# çekim bir kez daha denenir. Oran sınırları (429) bu kapsama girmez.
+IG_OTURUM_YENI_DENE = True
 SAYFA_SLEEP = (60, 120)
 PIPELINE_SLEEP = (60, 120)
 GUNLUK_LIKER_LIMIT = 300

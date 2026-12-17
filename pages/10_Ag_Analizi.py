@@ -54,6 +54,13 @@ EVET = ui.t("evet", "yes")
 def _hata_metni(exc: Exception) -> str:
     metin = str(exc)
     kucuk = metin.lower()
+    if "login_required" in kucuk:
+        return ui.t(
+            "Instagram oturumu bu istek için geçersiz görünüyor (login_required) ve otomatik "
+            "yeniden deneme de başarısız oldu. Ayarlar sayfasından oturumu yenileyip tekrar deneyin.",
+            "The Instagram session looks invalid for this request (login_required) and the automatic "
+            "retry failed too. Refresh the session on the Settings page and try again.",
+        )
     if (
         "429" in metin
         or "too many requests" in kucuk
@@ -166,6 +173,7 @@ if cek:
             )
         )
     else:
+        durum_kutusu = None
         try:
             client = ig_client.client_al()
             st.session_state["ag_erisim"] = network_intel.erisim_durumu(client, hedef)
@@ -176,10 +184,11 @@ if cek:
                     ui.t(f"{hedef} ağı çekiliyor...", f"Collecting {hedef} network..."),
                     expanded=True,
                 )
-                log_kutusu = st.empty()
 
+                # İlerleme satırları durum kutusunda birikir; bitince kutu kapanır,
+                # böylece sayfada dağınık bilgi kutusu yığını kalmaz.
                 def ilerleme(mesaj: str) -> None:
-                    log_kutusu.info(mesaj)
+                    durum_kutusu.write(mesaj)
 
                 sonuc = network_intel.ag_cek(
                     client,
@@ -223,9 +232,30 @@ if cek:
                     )
                 for hata in sonuc.get("hatalar") or []:
                     st.warning(_hata_metni(Exception(hata)))
+        except network_intel.OturumGerekli as exc:
+            if durum_kutusu is not None:
+                durum_kutusu.update(
+                    label=ui.t("Ağ çekilemedi.", "Network collection failed."),
+                    state="error",
+                    expanded=True,
+                )
+            st.error(_hata_metni(exc))
+            db.log_yaz("HATA", "ag_cek", str(exc))
         except PermissionError as exc:
+            if durum_kutusu is not None:
+                durum_kutusu.update(
+                    label=ui.t("Ağ çekilemedi.", "Network collection failed."),
+                    state="error",
+                    expanded=True,
+                )
             st.error(str(exc))
         except Exception as exc:
+            if durum_kutusu is not None:
+                durum_kutusu.update(
+                    label=ui.t("Ağ çekilemedi.", "Network collection failed."),
+                    state="error",
+                    expanded=True,
+                )
             st.error(ui.t(f"Ağ çekilemedi: {_hata_metni(exc)}", f"Network collection failed: {_hata_metni(exc)}"))
             db.log_yaz("HATA", "ag_cek", str(exc))
 
